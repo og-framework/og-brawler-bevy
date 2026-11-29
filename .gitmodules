@@ -1,0 +1,21 @@
+[submodule "extern/og-simulation"]
+	path = extern/og-simulation
+	url = https://github.com/og-framework/og-simulation.git
+[submodule "extern/og-simulation-jolt"]
+	path = extern/og-simulation-jolt
+	url = https://github.com/og-framework/og-simulation-jolt.git
+[submodule "extern/og-net"]
+	path = extern/og-net
+	url = https://github.com/og-framework/og-net.git
+[submodule "extern/og-sim-session"]
+	path = extern/og-sim-session
+	url = https://github.com/og-framework/og-sim-session.git
+[submodule "extern/og-brawler"]
+	path = extern/og-brawler
+	url = https://github.com/og-framework/og-brawler.git
+[submodule "extern/og-simulation-tests"]
+	path = extern/og-simulation-tests
+	url = https://github.com/og-framework/og-simulation-tests.git
+[submodule "extern/og-brawler-tests"]
+	path = extern/og-brawler-tests
+	url = https://github.com/og-framework/og-brawler-tests.git
