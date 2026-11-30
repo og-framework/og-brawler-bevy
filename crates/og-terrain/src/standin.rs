@@ -143,6 +143,12 @@ fn params_hash(
 
 macro_rules! terrain_provider_via_samples {
     ($type:ty) => {
+        impl $type {
+            pub fn lattice_height(&self, i: i64, j: i64) -> f32 {
+                GlobalSamples::sample(self, i, j)
+            }
+        }
+
         impl TerrainProvider for $type {
             fn layout(&self) -> &TerrainLayout {
                 &self.layout

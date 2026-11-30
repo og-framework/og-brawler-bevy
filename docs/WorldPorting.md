@@ -27,9 +27,9 @@ re-verified here; each one is a check for the engine's own adapter task, not a p
 
 ## Where each engine starts (R1 §4; checks, not facts)
 
-| | Unreal Landscape | Unity Terrain | Godot (HeightMapShape3D, Terrain3D) | Bevy (the host game) |
+| | Unreal Landscape | Unity Terrain | Godot (HeightMapShape3D, Terrain3D) | Bevy (a host game) |
 |---|---|---|---|---|
-| Heights to read | each landscape collision component's full-resolution u16 heights and quad flags, never the simple-collision LOD | its heights, a float 0..1 per sample times the terrain height | the shape's f32 map data, or a region's f32 height map | his chunk heights (task 22) |
+| Heights to read | each landscape collision component's full-resolution u16 heights and quad flags, never the simple-collision LOD | its heights, a float 0..1 per sample times the terrain height | the shape's f32 map data, or a region's f32 height map | the host game's chunk heights (task 22) |
 | Encoding into og | `HeightEncoding::U16` with scale and offset from the actor's Z scale | `HeightEncoding::F32` | `HeightEncoding::F32` | `HeightEncoding::F32` |
 | Tiles to re-cut | components of 64, 128 or 256 vertices | tiles of 2ⁿ+1 samples; 257 and 4097 fit no Jolt block size, so re-cut them (the contract's 257 test) | regions of 64–2048 m | og chunks directly |
 | Diagonal | per-quad flips (edge-turned quads): triangle mesh for those tiles, or accept and count | undocumented: measure it | Godot mirrors Z | the contract's (A19) |

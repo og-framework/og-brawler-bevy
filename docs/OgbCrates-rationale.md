@@ -1,36 +1,272 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
-# The Rust crates and the stand-in app (scaffold)
+# The Rust crates, the bindings script and the stand-in app
 
-For `crates/og-brawler-sys`, `crates/og-brawler` and `apps/standin`. `crates/og-terrain` (MPL-2.0, task 7) holds the
-terrain-provider contract and its three stand-in providers, with no dependency; its own document is
-`docs/TerrainProviderContract.md`. `crates/bevy_og_brawler` stays an empty stub until task 6.
+For `crates/og-brawler-sys`, `crates/og-brawler`, `tools/gen_bindings.ps1` and `apps/standin`. The prohibitions are in
+`OgbCrates-guards.md`. `crates/og-terrain` (MPL-2.0, task 7) holds the terrain-provider contract and its three stand-in
+providers, with no dependency; its own document is `docs/TerrainProviderContract.md`. `crates/bevy_og_brawler` and the
+headless stand-in (task 6) have their own documents, `BevyOgBrawler-rationale.md` and `Standin-rationale.md`.
 
-## 1. og-brawler-sys
+<!-- lint-external-ref: libclang.dll -- Visual Studio's libclang, not a file of this tree -->
+<!-- lint-external-ref: stdint.h -- the C standard library header, not a file of this tree -->
+<!-- lint-external-ref: vcruntime.h -- a header of Visual Studio's MSVC toolset, not a file of this tree -->
+<!-- lint-external-ref: sal.h -- a header of Visual Studio's MSVC toolset, not a file of this tree -->
+<!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
 
-- **The bindings are written by hand for now:** `ogb_abi_version`, `ogb_backend_token` and the `OGB_ABI_VERSION`
-  constant. Task 5 replaces them with `src/bindings.rs`, which bindgen generates with Visual Studio's libclang and the
-  repository keeps, so a normal `cargo build` needs no libclang (design D2).
+## 1. og-brawler-sys: the generated bindings
+
+- **`src/bindings.rs` is generated** by `tools/gen_bindings.ps1` from `include/og_brawler.h` and kept in the repository,
+  so a normal `cargo build` needs no libclang (design D2). Never edit it by hand: change the header, run the script, and
+  commit both.
+- **`src/lib.rs`** includes it as a private module and re-exports every item, allows the C names
+  (`non_camel_case_types`, `non_upper_case_globals`), and adds `check_abi_version`.
 - **The build script** builds `cpp/` and links it (`OgbBuild-rationale.md` §4–§6).
 
-## 2. The test, `tests/abi.rs`
+**`check_abi_version`** calls `ogb_abi_version()` once per process (a `OnceLock`) and compares it with the header's
+`OGB_ABI_VERSION`. It returns the linked version on a mismatch. `og-brawler` calls it in `PeerConfig`'s constructors,
+`Peer::create` and `install_log_sink`, before any other C call of theirs, and turns a mismatch into `Error::AbiMismatch`.
+`abi_version()` and `backend_token()` do not check it.
+
+**The layout tests.** bindgen writes one `const _: () = { … };` block per struct. It asserts at compile time the struct's
+size, its alignment and every field's offset, the values libclang computed from the header. A binding that disagrees with
+the header's layout therefore fails to compile; the header asserts each size and alignment for C and C++ too
+(`OgbCapi-rationale.md` §1). They are compile-time assertions, not `#[test]` functions: bindgen 0.73 emits them in this form.
+
+## 2. The bindings script, `tools/gen_bindings.ps1`
+
+```
+pwsh -NoProfile -File tools/gen_bindings.ps1            # regenerate src/bindings.rs
+pwsh -NoProfile -File tools/gen_bindings.ps1 -Check     # regenerate in memory and compare; exit 1 when different
+```
+
+- **`-Check`** regenerates into memory and compares the bytes with the kept `src/bindings.rs`. It prints `EQUAL` and
+  exits 0, or prints `DIFFERENT`, the first differing line of both, and exits 1. It writes nothing.
+- **`-Header <path>`** reads another header (default `include/og_brawler.h`); `-Bindgen <path>` names the executable
+  (default: `bindgen` on `PATH`, else `~/.cargo/bin/bindgen.exe`).
+- **Seen failing (task 5):** with `ogb_peer_config`'s `bind_port` and `server_port` swapped in a scratch copy of the header,
+  `-Check -Header <copy>` printed `DIFFERENT`, first difference at line 23 (kept `pub bind_port: u16,`, generated
+  `pub server_port: u16,`), and exited 1. The two fields have one type, so the header's size and alignment asserts did not
+  see the swap; the generated offsets did. The real header and `bindings.rs` kept their sha256.
+
+**Provenance.**
+- **bindgen** is `bindgen-cli` 0.73.2, installed with `cargo install bindgen-cli --version 0.73.2 --locked`. The script
+  refuses any other version, because another bindgen can write other bytes.
+- **libclang** is Visual Studio's: `vswhere` finds the latest installation, and `LIBCLANG_PATH` is set to its
+  `VC\Tools\Llvm\x64\bin`, which holds `libclang.dll`. The script prints the `clang --version` of that folder (19.1.5 on
+  2026-11-30) but does not pin it. A Visual Studio update that changes the output is what `-Check` reports.
+- **The file** is two header lines (the SPDX line and the docs pointer) and bindgen's output, with LF line endings and no
+  byte-order mark.
+
+**bindgen's options and why:**
+
+| Option | Why |
+|---|---|
+| `--rust-target 1.85.0`, `--rust-edition 2024` | edition 2024, the workspace's; 1.85 is its first release. bindgen then writes `unsafe extern "C"` |
+| `--use-core` | `::core::ffi` types, so the file does not depend on `std` |
+| `--disable-header-comment`, `--no-doc-comments` | no comment in the file (the comment rule); the header carries none to copy |
+| `--with-derive-default` | every struct derives `Default`, so `og-brawler` builds zeroed structs without `unsafe` |
+| `--merge-extern-blocks`, `--sort-semantically` | one `extern` block, and the items grouped by kind: the types, the constants, the layout tests, then the functions, each group in header order |
+| `--allowlist-function 'ogb_.*'`, `--allowlist-type 'ogb_.*'`, `--allowlist-var 'OGB_.*'` | only the ABI's names, none of the C library's |
+| `--formatter rustfmt` | the output is what `cargo fmt --all --check` accepts unchanged |
+
+**Clang's options:** `-x c -std=c11` (the header is C; its tests compile it as C11), `--target=x86_64-pc-windows-msvc`
+(the only target `build.rs` accepts), `-ffreestanding` (clang's own `stdint.h` defines the fixed-width types; without it, clang
+includes the MSVC toolset's `stdint.h`, `vcruntime.h` and `sal.h`, so the output would depend on the installed toolset), `-Wno-pragma-once-outside-header` (the header is the main file of the parse).
+
+**What bindgen makes of the header's macros:** every `#define` of a non-negative integer becomes a `u32` constant,
+`OGB_OK` and the other statuses included, while `ogb_status` is `i32`. `og-brawler` converts with `as` at each comparison
+(§4).
+
+## 3. The tests of og-brawler-sys, `tests/abi.rs`
 
 - `abi_version_is_the_expected_one` calls `ogb_abi_version()` and asserts it against a literal expected value, 0. It
   also asserts that the value equals the crate's `OGB_ABI_VERSION`.
 - `backend_token_is_unreals_jolt_token` asserts that the token equals Unreal's and that the returned length matches.
+- `the_checked_abi_version_is_accepted` calls `check_abi_version` twice; both return `Ok`.
 
-Both run through the Rust link of the C++ libraries, so a link or CRT mismatch fails them. Seen failing: an expected
-version of 1, and an expected token of `jolt:0000000000000000`.
+They run through the Rust link of the C++ libraries, so a link or CRT mismatch fails them. Task 2 saw the first two fail
+with an expected version of 1 and an expected token of `jolt:0000000000000000`.
 
-## 3. og-brawler
+## 4. og-brawler: the safe API
 
-The safe crate. Each public item carries a one-line `///` summary (D10); the rationale lives here.
+Each public item carries a one-line `///` summary (D10); the rationale lives here. Every fallible function returns
+`og_brawler::Result<T>`.
 
-**The two `unsafe` blocks:** each hands the C function a pointer to a 64-byte local buffer and that buffer's length. The C
-side writes at most `capacity` bytes, NUL included, and the token is 21 bytes. `CStr::from_ptr` therefore always finds a
-NUL inside the buffer.
+| Item | What | Errors |
+|---|---|---|
+| `PeerConfig::authority()`, `PeerConfig::client(server)` | `ogb_peer_config_init`'s version 0 defaults for the role (`OgbCapi-rationale.md` §5); a client's server address | `AbiMismatch` |
+| `bind(addr)`, `bind_port(port)`, `server(addr)`, `build_identity_seed(seed)`, `floor(center, half_extents)`, `spawn_points(points)`, `kill_plane(height)` | builder calls by value, each `#[must_use]`; `kill_plane(None)` keeps og-brawler's plane | none here: `Peer::create` and `identity` validate |
+| `role()`, `bind_address()`, `server_address()`, `as_raw()` | read the config | — |
+| `PeerConfig::identity()` | `ogb_peer_config_identity`: the 32 bytes og-net's handshake compares | the config's refusals (`InvalidArgument`, …) |
+| `Peer::create(&config)` | `ogb_peer_create`; the calling thread becomes the frame thread | `AbiMismatch`, `InvalidArgument`, `BadSize`, `BadVersion`, `NotImplemented` |
+| `open`, `start_session`, `frame(Duration)`, `stop` | the lifecycle (`OgbCapi-rationale.md` §4) | `BadState`, `OpenFailed`, `AlreadyStarted`, `NotReady` (a client before the server's roster names it) |
+| `info()` | `PeerInfo {role, phase, link_state, disconnect_reason, bound_port, own_sim_id}` | — in practice |
+| `counters()` | `Counters`, `ogb_counters`' fields | — in practice |
+| `brawlers()`, `brawlers_into(&mut Vec)` | `Brawler {sim_id, local_index: Option<u8>, is_local}` | — in practice |
+| `poses()`, `poses_into(&mut Vec)` | `Pose {sim_id, applied, has_rotation, local f32[3], rotation (x, y, z, w), world f64[3]}` | — in practice |
+| `anchor()` | the anchor, f64 metres (0 in version 0) | — in practice |
+| `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps | `WrongRole` (authority), `InvalidArgument` (index not 0, a float not finite), `BadState`, `NotReady` |
+| `role()` | the role the peer was created with | — |
+| `abi_version()`, `backend_token()` | task 2's, unchanged | — |
+| `install_log_sink()`, `drain_log()`, `log_lines_dropped()`, `LOG_TARGET`, `LOG_CHANNEL_CAPACITY` | the log sink (§5) | `AbiMismatch` |
 
-## 4. standin
+**Types the compiler checks instead of the C side:**
+- `frame` takes a `Duration`, which cannot be negative or NaN, so the C refusal of such a `dt` cannot be reached.
+- `ScriptedInput`'s attacks are `bool`, so the C refusal of an attack byte above 1 cannot be reached; `reserved0` is always
+  0, and the struct prefix is filled by the crate.
+- `Peer` is `!Send + !Sync` (`assert_not_impl_any!(Peer: Send, Sync)`), so `OGB_WRONG_THREAD` cannot be reached from safe
+  code (§6). `Peer` is not `Clone` either (`assert_not_impl_any!(Peer: Clone)`): a clone would destroy the handle twice.
+- `Brawler::local_index` is `None` for `OGB_NO_LOCAL_INDEX`, and `PeerInfo::own_sim_id` is `None` for 0, which the ABI uses
+  for "not known yet".
 
-It prints the ABI version and the backend token. Today it exists so that `cargo build -p standin`, the host game's path,
+**Lists.** `brawlers_into` and `poses_into` first ask for up to `OGB_MAX_BRAWLERS` (8, the session's cap) elements. When the
+returned total is larger, they grow the buffer to it and ask again. They pass `size_of` of the bindgen struct as
+`element_size`, which bindgen's layout tests pin to the header's size. The `_into` forms reuse the caller's `Vec`, so a
+per-frame read (task 6's `Update`) reuses the same allocation. Their temporary buffer is still allocated on each call.
+A session never holds more than 8 brawlers, so no real list takes the growth path. A unit test in `src/peer.rs` drives
+`read_list` with a fake C function that reports 12 elements: it asks with capacity 8, then 12, and returns all 12 in
+order. **Seen failing (rework 1):** with the growth removed (the list truncated to the first capacity), the test failed.
+
+**Room for task 54.** `set_scripted_input` already takes a `local_index` (0 in version 0), and `Brawler::local_index` is
+an `Option<u8>` for up to four local players. The local-player functions are reserved in the header and have no Rust
+wrapper yet; task 54 adds them to `Peer`.
+
+**Errors.** `Error` has one variant per C status other than `OGB_OK`, named after it (`OGB_WRONG_ROLE` is
+`Error::WrongRole`), plus `Unknown(code)` for a code this crate does not name (a later library's) and `AbiMismatch`.
+- `status()` maps each variant to its code in one exhaustive `match`, so a new variant does not compile without a code.
+- `name()` gives the C name; `Display` prints the name and the code, such as `OGB_WRONG_ROLE (8)`.
+- `from_status` is `None` for `OGB_OK`, and otherwise the variant of `NAMED` whose `status()` is the code, else
+  `Unknown(code)`.
+- **The mapping is kept exhaustive by a test** (`tests/api.rs`), which reads the status block of `include/og_brawler.h`
+  (the `#define`s after `typedef int32_t ogb_status;`, up to the blank line). Each code maps to the variant with that
+  name and back, and the header holds exactly `NAMED.len() + 1` statuses. A status added to the header fails the test
+  until it has a variant, and a variant left out of `NAMED` fails it too. **Seen failing:** with `NoLocalPlayer` left
+  out of `NAMED`, the test failed with 14 statuses against 13.
+
+**The `unsafe` blocks.** Each passes the C function pointers to Rust-owned memory that outlives the call:
+- a config or input struct borrowed for the call;
+- an output struct, prefixed with `struct_size` and `abi_version`;
+- an array of `capacity` default elements with its `element_size`;
+- the 32-byte identity buffer, or the three-double anchor.
+
+The handle is `NonNull` from `ogb_peer_create`, and only `Drop` destroys it. In `forward_line`, `CStr::from_ptr` reads a
+`line` that the ABI keeps valid for the call (`OgbCapi-rationale.md` §7); null is skipped. The two `ogb_backend_token`
+blocks hand the C function a 64-byte local buffer and its length. The C side writes at most `capacity` bytes, NUL
+included, and the token is 21 bytes, so `CStr::from_ptr` always finds a NUL inside the buffer.
+
+## 5. The log sink
+
+**What happens to a line:**
+- **Installed once per process**, at the first `PeerConfig` constructor, `Peer::create` or `install_log_sink`. It calls
+  `ogb_set_log_sink(forward_line, null)`. The sink is process-wide (`OgbCapi-rationale.md` §7): every peer in the process
+  writes to it. A caller that installs another sink through `og-brawler-sys` replaces it.
+- **`forward_line`** runs on whichever C++ thread wrote the line, under the ABI's sink mutex. It copies the line into a
+  `String` and pushes it, with its level, into a bounded `std::sync::mpsc::sync_channel` of `LOG_CHANNEL_CAPACITY` (4 096)
+  lines with `try_send`. It never blocks and never calls the logger (G-01).
+- **When the channel is full,** `try_send` fails at once, the line is dropped, and an atomic counter counts it
+  (`log_lines_dropped()`). The next drain that sees the count grow writes one `warn` line on `LOG_TARGET`: `og-brawler: N
+  C++ log line(s) dropped: the log channel (4096 lines) was full`.
+- **Tested** by the unit test `a_full_channel_drops_counts_and_reports_the_overflow_without_blocking` (`src/log_sink.rs`,
+  §8). **Seen failing (rework 1):** with a blocking `send` the test failed after its 10 s timeout (`forward_line blocked on
+  a full channel`); with the count removed, `log_lines_dropped()` grew by 0, not 5; with the report removed, the drain
+  wrote no `warn` line.
+
+**Who drains.** The Rust side drains on the frame thread:
+- **After each lifecycle call:** after `Peer::create`, `open`, `start_session`, `frame` and `stop`, a `try_lock` drain.
+  A frame never waits for another thread's drain: if another peer's thread holds the receiver, this frame skips, and that
+  thread forwards the lines.
+- **After a logger panic:** a user logger that panics inside a drain unwinds through it and poisons the receiver's mutex.
+  Both drains recover the receiver from the poison (`std::sync::TryLockError::Poisoned`, `std::sync::PoisonError::into_inner`) and keep
+  draining. **Seen failing (rework 1):** with the frame drain's poisoned arm returning 0, as before the rework, the unit
+  test `a_frame_drain_recovers_after_a_logger_panic_poisons_the_receiver` failed: the next frame drain forwarded nothing.
+- **In `Drop`,** after the destroy, and in `drain_log()`, which anyone may call, for example after the last peer is gone:
+  a blocking drain that waits for the receiver.
+
+Each drained line goes to `log::log!` with target `LOG_TARGET` (`og_brawler::cpp`), at `Error` for `OGB_LOG_ERROR`, `Warn`
+for `OGB_LOG_WARNING` and `Info` otherwise. The text is the C++ line as written, `[Error]` and `[Warning]` prefixes included.
+So the `log` crate's logger runs only on the threads that drain, Bevy's main thread in task 6, never on the C++ threads.
+
+**Why the frame thread drains, not a thread of the crate's own:** the logger then runs at a known point of the frame, with
+no extra thread, and `drain_log()` returns only after every line pushed before it has reached the logger. The cost is
+latency: a line written by the runner or the I/O thread waits for the next drain. 4 096 lines are 17 lines per frame for
+4 s of 60 Hz frames that drain nothing; the 2 s authority test dropped none.
+
+## 6. Threads
+
+- **`Peer` is `!Send + !Sync`.** Its `PhantomData<*mut ()>` marker, and the `NonNull` handle, take both auto traits away.
+  `assert_not_impl_any!(Peer: Send, Sync)` fails to compile if either comes back. So the peer stays on the thread that
+  created it, which the ABI makes its frame thread (`OgbCapi-rationale.md` §4), and every method, `Drop` included, runs
+  there. In Bevy it lives in a `NonSend` resource (design D3).
+  - **Seen failing (task 5):** with `unsafe impl Send for Peer {}` added, the assertion failed with `error[E0283]: type
+    annotations needed … multiple impls satisfying Peer: AmbiguousIfImpl<_> found`.
+  - A scratch test that moves a `Peer` into `std::thread::spawn` fails with `error[E0277]: NonNull<ogb_peer> cannot be
+    sent between threads safely` and `error[E0277]: *mut () cannot be sent between threads safely`, each `required because
+    it appears within the type Peer`.
+  - With `#[derive(Clone)]` on `Peer`, `assert_not_impl_any!(Peer: Clone)` failed to compile in the same way.
+- **`PeerConfig` is `Send + Sync`** (plain data; `assert_impl_all!(PeerConfig: Send, Sync)`), so a config can be built on
+  one thread and handed to the thread that creates the peer. **Seen failing:** with a `PhantomData<Cell<()>>` field added,
+  `error[E0277]: Cell<()> cannot be shared between threads safely` at the assertion.
+- **The free functions** (`drain_log`, `log_lines_dropped`, `install_log_sink`, `abi_version`, `backend_token`) may be
+  called from any thread.
+
+## 7. Drop
+
+`Drop` reads the phase. If the peer is opened or started, it calls `ogb_peer_stop`, which closes the link and stops the
+session. Then it calls `ogb_peer_destroy` and drains the log. Debug builds assert both statuses are `OGB_OK`. A peer is never
+destroyed twice: `Peer` is neither `Clone` nor `Copy`, and only `Drop` destroys.
+- **Seen failing (task 5):** with `Drop` returning at once, the test `drop_stops_and_destroys_a_running_peer` failed
+  (`port … is still bound after drop`). The client test failed too: the authority never saw its connection leave.
+- **An equivalent mutant:** with only the stop skipped, every test passes, because `ogb_peer_destroy` stops a running peer
+  itself (`OgbCapi-rationale.md` §3). The explicit stop is kept so the order is the crate's and visible.
+- **The two `debug_assert_eq!`s cannot fail.** `ogb_peer_stop` refuses only a null handle, another thread or a phase other
+  than opened or started. `ogb_peer_destroy` refuses only a null handle or another thread (`OgbCapi-rationale.md` §3).
+  The handle is `NonNull`, `Peer` is `!Send`, so `Drop` runs on the frame thread, and the stop is called only in those two
+  phases. Were one to fail while a panic unwinds, its own panic would abort the process; that is why they must stay
+  unreachable.
+
+## 8. The tests of og-brawler
+
+`tests/api.rs` (no session):
+- the status mapping, both directions (§4);
+- an unknown code keeps its code, and `Display` names the status;
+- each builder call reaches the world identity or not: seed, floor, spawn points and kill plane change it; the bind port
+  and `kill_plane(None)` do not; nine spawn points are `InvalidArgument`. A client's default identity equals the
+  authority's.
+
+The unit tests in `src/` (no peer, so no C++ line competes; the two log-sink tests run one at a time behind a mutex, with
+their own capturing logger):
+- **`a_full_channel_drops_counts_and_reports_the_overflow_without_blocking`:** a spawned thread calls `forward_line`
+  `LOG_CHANNEL_CAPACITY + 5` times without a drain, and the test waits at most 10 s for it. Then `log_lines_dropped()` has
+  grown by 5. `drain_log()` forwards the 4 096 lines in order, at `Info` on `LOG_TARGET`, plus one `Warn` naming 5; a
+  second drain forwards nothing and reports nothing.
+- **`a_frame_drain_recovers_after_a_logger_panic_poisons_the_receiver`:** the logger panics on one line inside a frame
+  drain, which poisons the receiver; the next frame drain forwards the next line.
+- **`a_list_longer_than_its_first_capacity_grows_and_is_read_again`** and **`a_list_refusal_is_its_error`** (`read_list`,
+  §4).
+
+`tests/session.rs`, over UDP on 127.0.0.1 with ephemeral ports. A test logger installed with `log::set_logger` keeps every
+record. **The four tests run one at a time** (each holds one static mutex for its whole body), and every peer is dropped,
+so drained, before its test ends. The authority test then clears the capture before its peer exists, so every line it
+checks is its own peer's (rework 1; before, the other tests ran in parallel and logged the same tags):
+- **`an_authority_starts_frames_two_seconds_and_stops_and_its_lines_arrive_through_log`:** create, open (a bound port),
+  start, 2 s of frames at about 60 Hz (at least 100, and exactly as many as `counters().frames`), stop, a second start
+  refused with `AlreadyStarted`, drop. Then the log holds, at target `LOG_TARGET`, the start-up tags `[SimHost.Mode]`,
+  `[SimNet.Host]`, `[LatencyKnobs]`, `[ClockSource.Config]`, `[SimHost.Frame]` and `[SimHost.Backend] backend=jolt
+  fingerprint=da3fb8fcd6728b59`. It also holds the seed line `[Warning][Ringout.spawnPoints] seeded from the host: 0
+  placement(s) given…` at `Warn`, and no line was dropped. **Seen failing:** with the drain not calling `log`, `no C++ line
+  with [SimHost.Mode] reached log`. With warnings mapped to `Info`, the level assertion failed. With `frame` not calling
+  the C function, `counters().frames` was 0 against 118.
+- **`the_authority_refuses_scripted_input`:** `Err(Error::WrongRole)`.
+- **`drop_stops_and_destroys_a_running_peer`:** a second peer on the running peer's port gets `Err(Error::OpenFailed)`,
+  and a Rust `UdpSocket` cannot bind it. After the drop, both can.
+- **`a_client_joins_an_authority_and_drives_its_brawler`:** an authority on its own thread, a client on the test's. Both
+  are given one spawn point at (3, 1.2, −3). The client frames and retries `start_session` while it is `NotReady`, then it
+  is connected and knows its sim id. Its own brawler is local with `local_index` `Some(0)`. Its pose reaches the spawn
+  point. After 1.5 s of scripted input walking +x, the pose has moved more than 0.5 m in x and less than 0.05 m in z, with
+  `world` equal to `local` (anchor 0). The authority saw the brawler, not local and with no local index; one connection
+  joined and, after the client's drop, one left, and no brawler remains.
+
+## 9. standin
+
+Without arguments it prints the ABI version and the backend token; `cargo build -p standin`, a host game's path,
 compiles and links the whole C++ set into an executable. In the debug profile that link uses the release CRT
-(`OgbBuild-rationale.md` §4). Task 6 grows it into the headless stand-in.
+(`OgbBuild-rationale.md` §4). Since task 6 it is the headless stand-in: `Standin-rationale.md`.

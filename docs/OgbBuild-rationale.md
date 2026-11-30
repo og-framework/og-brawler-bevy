@@ -16,7 +16,7 @@ For `cpp/CMakeLists.txt`, `cpp/cmake/OgbSourceMap.cmake`, `cpp/source_map.txt`, 
 - **CMake alone:** `cmake -S cpp -B cpp/build` and `cmake --build cpp/build --config Release`. Use Visual Studio's
   bundled CMake. Add `-DOGB_BUILD_TESTS=ON` for this repository's C++ tests (§7).
 - **cargo:** `og-brawler-sys`'s build script drives the same `cpp/` project through the `cmake` crate, into
-  `OUT_DIR/build`, then links the static libraries into the Rust crates. `cargo build -p standin` is the host game's path.
+  `OUT_DIR/build`, then links the static libraries into the Rust crates. `cargo build -p standin` is a host game's path.
 
 Both build `og_brawler_capi` and only what it links. Every library is added with `EXCLUDE_FROM_ALL`. Without it,
 og-net's `tools/` executables (soak, fuzz with AddressSanitizer, shaper) and the header-check object libraries of
@@ -45,7 +45,7 @@ Unreal compiles every simulation module with `FPSemantics = FPSemanticsMode.Prec
 - A configure check fails when `CMAKE_CXX_FLAGS` or a per-configuration variant holds `/arch:`, `/fp:fast`, `/fp:strict`,
   `/fp:contract`, `-march=`, `-mavx`, `-mfma` or `-ffast-math`.
 - `OgbCapi.cpp` refuses to compile without `/fp:precise`, with `/arch`, with Jolt's AVX or FMA defines, or without
-  `NDEBUG` (`OgbCapi-rationale.md` §3).
+  `NDEBUG` or `OG_CHECKS_LIVE` (`OgbCapi-rationale.md` §9).
 
 og-simulation's `CompilerControl.h` already refuses `/fp:fast` (`_M_FP_FAST`). `OgbCapi.cpp`'s checks come before every
 include, so they fire first. They also catch `/fp:strict` and `/fp:contract`, which that header lets through.
@@ -61,7 +61,7 @@ pin it to Unreal's value. Unreal's logs from 2026-11-26 to 2026-11-29 print `bac
 fingerprint hashes Jolt's version, its build-configuration defines, the instruction set, the floating-point mode of the
 step and a probe simulation's state. So the pin checks the flags across the two builds. A Jolt update or a deliberate
 flag change moves it: update both tests (`cpp/tests/OgbCapiTest.cpp`, `crates/og-brawler-sys/tests/abi.rs`) from
-Unreal's new log line. Task 4 folds the token into the C ABI's build identity.
+Unreal's new log line. The C ABI folds the token into its world identity (`OgbCapi-rationale.md` §5).
 
 ## 4. Release only, and the CRT
 
@@ -85,7 +85,7 @@ A manual `cmake -S cpp -B cpp/build` caches the same two values, so both ways in
 ## 5. What `build.rs` links
 
 - **Static:** `og_brawler_capi`, `og_brawler`, `og_net`, `og_simulation_jolt`, `og_jolt_physics`, `og_tickdriver`,
-  `og_simulation`. glm, og-sim-net and og-sim-session are header-only.
+  `og_simulation`. glm, og-sim-net, og-sim-session and og-sim-host are header-only.
 - **Windows system libraries:** `ws2_32` and `bcrypt`, which og-net's `CMakeLists.txt` links publicly for `og_net`
   (`psapi` is only for og-net's soak tool).
 
@@ -107,8 +107,8 @@ CMake and `build.rs` both read it, so the paths live in one place. Both refuse a
 names.
 
 **Off (unset or empty).** Everything builds from `extern/`. Configure prints each repository's path, HEAD, `origin` and
-whether its checkout is modified. A missing `lib` submodule is an error; a missing test repository is not, because the
-host game's build needs none.
+whether its checkout is modified. A missing `lib` submodule is an error; a missing test repository is not, because a host
+game's build needs none.
 
 **On.** The environment variable names og-brawler-unreal's root, and every repository comes from its og-brawler-unreal
 path. The point is that one uncommitted product edit is built by both superprojects before the user commits it and moves
@@ -164,8 +164,8 @@ With the tests off and `OGB_CATCH2_DIR` unset, no Unreal path enters the CMake c
     installation's bundled CMake, then falls back to `cmake` on `PATH`. It prints a cargo warning either way.
   - `env::set_var` is `unsafe` in edition 2024; a build script is single-threaded, so nothing reads the environment
     concurrently.
-- **The workspace:** resolver 3, edition 2024, `publish = false`, BUSL-1.1 except `crates/og-terrain` (MPL-2.0). No crate
-  depends on Bevy yet; task 6 adds it to `bevy_og_brawler` and `standin` only.
+- **The workspace:** resolver 3, edition 2024, `publish = false`, BUSL-1.1 except `crates/og-terrain` (MPL-2.0). Only
+  `bevy_og_brawler` and `standin` depend on Bevy (task 6, `BevyOgBrawler-rationale.md` §1).
 
 ## 9. Costs on this host (2026-11-29; 12–13 GB of RAM free)
 

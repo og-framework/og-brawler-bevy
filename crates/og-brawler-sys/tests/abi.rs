@@ -21,3 +21,9 @@ fn backend_token_is_unreals_jolt_token() {
     assert_eq!(token, "jolt:da3fb8fcd6728b59");
     assert_eq!(length as usize, token.len());
 }
+
+#[test]
+fn the_checked_abi_version_is_accepted() {
+    assert_eq!(og_brawler_sys::check_abi_version(), Ok(()));
+    assert_eq!(og_brawler_sys::check_abi_version(), Ok(()));
+}

@@ -11,3 +11,5 @@ publish.workspace = true
 
 [dependencies]
 og-brawler-sys.workspace = true
+log = "0.4.35"
+static_assertions = "1.1.0"

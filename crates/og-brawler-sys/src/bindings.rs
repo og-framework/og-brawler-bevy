@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: BUSL-1.1
+// docs/OgbCrates-rationale.md
+
+pub type ogb_status = i32;
+pub type ogb_log_fn = ::core::option::Option<
+    unsafe extern "C" fn(
+        ctx: *mut ::core::ffi::c_void,
+        level: u32,
+        line: *const ::core::ffi::c_char,
+    ),
+>;
+#[repr(C)]
+#[derive(Debug)]
+pub struct ogb_peer {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_peer_config {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub role: u32,
+    pub bind_port: u16,
+    pub server_port: u16,
+    pub bind_address: [u8; 4usize],
+    pub server_address: [u8; 4usize],
+    pub build_identity_seed: [u8; 32usize],
+    pub floor_half_extents: [f32; 3usize],
+    pub floor_center: [f32; 3usize],
+    pub spawn_point_count: u32,
+    pub spawn_points: [[f32; 3usize]; 8usize],
+    pub has_kill_plane: u32,
+    pub kill_plane_height: f32,
+    pub max_players: u32,
+    pub max_local_players_per_connection: u32,
+    pub seat_primary_on_connect: u32,
+    pub reserved0: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_peer_info {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub role: u32,
+    pub phase: u32,
+    pub link_state: u32,
+    pub disconnect_reason: u32,
+    pub bound_port: u16,
+    pub reserved0: u16,
+    pub own_sim_id: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_counters {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub frames: u64,
+    pub brawlers_registered: u32,
+    pub registration_refusals: u32,
+    pub connections_joined: u32,
+    pub connections_left: u32,
+    pub prediction_tick: u32,
+    pub authority_tick: u32,
+    pub clock_stalls: u32,
+    pub clock_skips: u32,
+    pub clock_hard_resyncs: u32,
+    pub reserved0: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_brawler {
+    pub sim_id: u32,
+    pub local_index: u8,
+    pub is_local: u8,
+    pub reserved0: u8,
+    pub reserved1: u8,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_pose {
+    pub sim_id: u32,
+    pub flags: u32,
+    pub local: [f32; 3usize],
+    pub rotation: [f32; 4usize],
+    pub reserved0: u32,
+    pub world: [f64; 3usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_scripted_input {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub aim_direction: [f32; 3usize],
+    pub move_stick: [f32; 2usize],
+    pub move_direction_world: [f32; 3usize],
+    pub triggered_action_id: u32,
+    pub attack_left: u8,
+    pub attack_right: u8,
+    pub flags: u8,
+    pub reserved0: u8,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_controls {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_present {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_humanoid_model_data {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_palette_data {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_world_wanted {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_world_offer {
+    pub struct_size: u32,
+    pub abi_version: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_local_player {
+    pub state: u32,
+    pub sim_id: u32,
+    pub last_refusal: u32,
+    pub refusal_serial: u32,
+}
+pub const OGB_ABI_VERSION: u32 = 0;
+pub const OGB_MAX_SPAWN_POINTS: u32 = 8;
+pub const OGB_MAX_LOCAL_PLAYERS: u32 = 4;
+pub const OGB_MAX_BRAWLERS: u32 = 8;
+pub const OGB_WORLD_IDENTITY_BYTES: u32 = 32;
+pub const OGB_NO_LOCAL_INDEX: u32 = 255;
+pub const OGB_OK: u32 = 0;
+pub const OGB_INVALID_ARGUMENT: u32 = 1;
+pub const OGB_BAD_SIZE: u32 = 2;
+pub const OGB_BAD_VERSION: u32 = 3;
+pub const OGB_WRONG_THREAD: u32 = 4;
+pub const OGB_BAD_STATE: u32 = 5;
+pub const OGB_ALREADY_STARTED: u32 = 6;
+pub const OGB_NOT_READY: u32 = 7;
+pub const OGB_WRONG_ROLE: u32 = 8;
+pub const OGB_OPEN_FAILED: u32 = 9;
+pub const OGB_NOT_IMPLEMENTED: u32 = 10;
+pub const OGB_LOCAL_PLAYER_LIMIT: u32 = 11;
+pub const OGB_NOT_CONNECTED: u32 = 12;
+pub const OGB_NO_LOCAL_PLAYER: u32 = 13;
+pub const OGB_ROLE_AUTHORITY: u32 = 1;
+pub const OGB_ROLE_CLIENT: u32 = 2;
+pub const OGB_LOG_INFO: u32 = 0;
+pub const OGB_LOG_WARNING: u32 = 1;
+pub const OGB_LOG_ERROR: u32 = 2;
+pub const OGB_PHASE_CREATED: u32 = 0;
+pub const OGB_PHASE_OPENED: u32 = 1;
+pub const OGB_PHASE_STARTED: u32 = 2;
+pub const OGB_PHASE_STOPPED: u32 = 3;
+pub const OGB_LINK_NONE: u32 = 0;
+pub const OGB_LINK_CONNECTING: u32 = 1;
+pub const OGB_LINK_CONNECTED: u32 = 2;
+pub const OGB_LINK_DISCONNECTED: u32 = 3;
+pub const OGB_DISCONNECT_NONE: u32 = 0;
+pub const OGB_DISCONNECT_TIMEOUT: u32 = 1;
+pub const OGB_DISCONNECT_CLOSED_BY_PEER: u32 = 2;
+pub const OGB_DISCONNECT_LOCAL_CLOSE: u32 = 3;
+pub const OGB_DISCONNECT_RESUME_FAILED: u32 = 4;
+pub const OGB_DISCONNECT_PROTOCOL_ERROR: u32 = 5;
+pub const OGB_DISCONNECT_REJECTED: u32 = 6;
+pub const OGB_DISCONNECT_CONNECT_FAILED: u32 = 7;
+pub const OGB_DISCONNECT_SERVER_KEY_MISMATCH: u32 = 8;
+pub const OGB_POSE_APPLIED: u32 = 1;
+pub const OGB_POSE_HAS_ROTATION: u32 = 2;
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
+    ["Alignment of ogb_peer_config"][::core::mem::align_of::<ogb_peer_config>() - 4usize];
+    ["Offset of field: ogb_peer_config::struct_size"]
+        [::core::mem::offset_of!(ogb_peer_config, struct_size) - 0usize];
+    ["Offset of field: ogb_peer_config::abi_version"]
+        [::core::mem::offset_of!(ogb_peer_config, abi_version) - 4usize];
+    ["Offset of field: ogb_peer_config::role"]
+        [::core::mem::offset_of!(ogb_peer_config, role) - 8usize];
+    ["Offset of field: ogb_peer_config::bind_port"]
+        [::core::mem::offset_of!(ogb_peer_config, bind_port) - 12usize];
+    ["Offset of field: ogb_peer_config::server_port"]
+        [::core::mem::offset_of!(ogb_peer_config, server_port) - 14usize];
+    ["Offset of field: ogb_peer_config::bind_address"]
+        [::core::mem::offset_of!(ogb_peer_config, bind_address) - 16usize];
+    ["Offset of field: ogb_peer_config::server_address"]
+        [::core::mem::offset_of!(ogb_peer_config, server_address) - 20usize];
+    ["Offset of field: ogb_peer_config::build_identity_seed"]
+        [::core::mem::offset_of!(ogb_peer_config, build_identity_seed) - 24usize];
+    ["Offset of field: ogb_peer_config::floor_half_extents"]
+        [::core::mem::offset_of!(ogb_peer_config, floor_half_extents) - 56usize];
+    ["Offset of field: ogb_peer_config::floor_center"]
+        [::core::mem::offset_of!(ogb_peer_config, floor_center) - 68usize];
+    ["Offset of field: ogb_peer_config::spawn_point_count"]
+        [::core::mem::offset_of!(ogb_peer_config, spawn_point_count) - 80usize];
+    ["Offset of field: ogb_peer_config::spawn_points"]
+        [::core::mem::offset_of!(ogb_peer_config, spawn_points) - 84usize];
+    ["Offset of field: ogb_peer_config::has_kill_plane"]
+        [::core::mem::offset_of!(ogb_peer_config, has_kill_plane) - 180usize];
+    ["Offset of field: ogb_peer_config::kill_plane_height"]
+        [::core::mem::offset_of!(ogb_peer_config, kill_plane_height) - 184usize];
+    ["Offset of field: ogb_peer_config::max_players"]
+        [::core::mem::offset_of!(ogb_peer_config, max_players) - 188usize];
+    ["Offset of field: ogb_peer_config::max_local_players_per_connection"]
+        [::core::mem::offset_of!(ogb_peer_config, max_local_players_per_connection) - 192usize];
+    ["Offset of field: ogb_peer_config::seat_primary_on_connect"]
+        [::core::mem::offset_of!(ogb_peer_config, seat_primary_on_connect) - 196usize];
+    ["Offset of field: ogb_peer_config::reserved0"]
+        [::core::mem::offset_of!(ogb_peer_config, reserved0) - 200usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_peer_info"][::core::mem::size_of::<ogb_peer_info>() - 32usize];
+    ["Alignment of ogb_peer_info"][::core::mem::align_of::<ogb_peer_info>() - 4usize];
+    ["Offset of field: ogb_peer_info::struct_size"]
+        [::core::mem::offset_of!(ogb_peer_info, struct_size) - 0usize];
+    ["Offset of field: ogb_peer_info::abi_version"]
+        [::core::mem::offset_of!(ogb_peer_info, abi_version) - 4usize];
+    ["Offset of field: ogb_peer_info::role"][::core::mem::offset_of!(ogb_peer_info, role) - 8usize];
+    ["Offset of field: ogb_peer_info::phase"]
+        [::core::mem::offset_of!(ogb_peer_info, phase) - 12usize];
+    ["Offset of field: ogb_peer_info::link_state"]
+        [::core::mem::offset_of!(ogb_peer_info, link_state) - 16usize];
+    ["Offset of field: ogb_peer_info::disconnect_reason"]
+        [::core::mem::offset_of!(ogb_peer_info, disconnect_reason) - 20usize];
+    ["Offset of field: ogb_peer_info::bound_port"]
+        [::core::mem::offset_of!(ogb_peer_info, bound_port) - 24usize];
+    ["Offset of field: ogb_peer_info::reserved0"]
+        [::core::mem::offset_of!(ogb_peer_info, reserved0) - 26usize];
+    ["Offset of field: ogb_peer_info::own_sim_id"]
+        [::core::mem::offset_of!(ogb_peer_info, own_sim_id) - 28usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 56usize];
+    ["Alignment of ogb_counters"][::core::mem::align_of::<ogb_counters>() - 8usize];
+    ["Offset of field: ogb_counters::struct_size"]
+        [::core::mem::offset_of!(ogb_counters, struct_size) - 0usize];
+    ["Offset of field: ogb_counters::abi_version"]
+        [::core::mem::offset_of!(ogb_counters, abi_version) - 4usize];
+    ["Offset of field: ogb_counters::frames"]
+        [::core::mem::offset_of!(ogb_counters, frames) - 8usize];
+    ["Offset of field: ogb_counters::brawlers_registered"]
+        [::core::mem::offset_of!(ogb_counters, brawlers_registered) - 16usize];
+    ["Offset of field: ogb_counters::registration_refusals"]
+        [::core::mem::offset_of!(ogb_counters, registration_refusals) - 20usize];
+    ["Offset of field: ogb_counters::connections_joined"]
+        [::core::mem::offset_of!(ogb_counters, connections_joined) - 24usize];
+    ["Offset of field: ogb_counters::connections_left"]
+        [::core::mem::offset_of!(ogb_counters, connections_left) - 28usize];
+    ["Offset of field: ogb_counters::prediction_tick"]
+        [::core::mem::offset_of!(ogb_counters, prediction_tick) - 32usize];
+    ["Offset of field: ogb_counters::authority_tick"]
+        [::core::mem::offset_of!(ogb_counters, authority_tick) - 36usize];
+    ["Offset of field: ogb_counters::clock_stalls"]
+        [::core::mem::offset_of!(ogb_counters, clock_stalls) - 40usize];
+    ["Offset of field: ogb_counters::clock_skips"]
+        [::core::mem::offset_of!(ogb_counters, clock_skips) - 44usize];
+    ["Offset of field: ogb_counters::clock_hard_resyncs"]
+        [::core::mem::offset_of!(ogb_counters, clock_hard_resyncs) - 48usize];
+    ["Offset of field: ogb_counters::reserved0"]
+        [::core::mem::offset_of!(ogb_counters, reserved0) - 52usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_brawler"][::core::mem::size_of::<ogb_brawler>() - 8usize];
+    ["Alignment of ogb_brawler"][::core::mem::align_of::<ogb_brawler>() - 4usize];
+    ["Offset of field: ogb_brawler::sim_id"][::core::mem::offset_of!(ogb_brawler, sim_id) - 0usize];
+    ["Offset of field: ogb_brawler::local_index"]
+        [::core::mem::offset_of!(ogb_brawler, local_index) - 4usize];
+    ["Offset of field: ogb_brawler::is_local"]
+        [::core::mem::offset_of!(ogb_brawler, is_local) - 5usize];
+    ["Offset of field: ogb_brawler::reserved0"]
+        [::core::mem::offset_of!(ogb_brawler, reserved0) - 6usize];
+    ["Offset of field: ogb_brawler::reserved1"]
+        [::core::mem::offset_of!(ogb_brawler, reserved1) - 7usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_pose"][::core::mem::size_of::<ogb_pose>() - 64usize];
+    ["Alignment of ogb_pose"][::core::mem::align_of::<ogb_pose>() - 8usize];
+    ["Offset of field: ogb_pose::sim_id"][::core::mem::offset_of!(ogb_pose, sim_id) - 0usize];
+    ["Offset of field: ogb_pose::flags"][::core::mem::offset_of!(ogb_pose, flags) - 4usize];
+    ["Offset of field: ogb_pose::local"][::core::mem::offset_of!(ogb_pose, local) - 8usize];
+    ["Offset of field: ogb_pose::rotation"][::core::mem::offset_of!(ogb_pose, rotation) - 20usize];
+    ["Offset of field: ogb_pose::reserved0"]
+        [::core::mem::offset_of!(ogb_pose, reserved0) - 36usize];
+    ["Offset of field: ogb_pose::world"][::core::mem::offset_of!(ogb_pose, world) - 40usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_scripted_input"][::core::mem::size_of::<ogb_scripted_input>() - 48usize];
+    ["Alignment of ogb_scripted_input"][::core::mem::align_of::<ogb_scripted_input>() - 4usize];
+    ["Offset of field: ogb_scripted_input::struct_size"]
+        [::core::mem::offset_of!(ogb_scripted_input, struct_size) - 0usize];
+    ["Offset of field: ogb_scripted_input::abi_version"]
+        [::core::mem::offset_of!(ogb_scripted_input, abi_version) - 4usize];
+    ["Offset of field: ogb_scripted_input::aim_direction"]
+        [::core::mem::offset_of!(ogb_scripted_input, aim_direction) - 8usize];
+    ["Offset of field: ogb_scripted_input::move_stick"]
+        [::core::mem::offset_of!(ogb_scripted_input, move_stick) - 20usize];
+    ["Offset of field: ogb_scripted_input::move_direction_world"]
+        [::core::mem::offset_of!(ogb_scripted_input, move_direction_world) - 28usize];
+    ["Offset of field: ogb_scripted_input::triggered_action_id"]
+        [::core::mem::offset_of!(ogb_scripted_input, triggered_action_id) - 40usize];
+    ["Offset of field: ogb_scripted_input::attack_left"]
+        [::core::mem::offset_of!(ogb_scripted_input, attack_left) - 44usize];
+    ["Offset of field: ogb_scripted_input::attack_right"]
+        [::core::mem::offset_of!(ogb_scripted_input, attack_right) - 45usize];
+    ["Offset of field: ogb_scripted_input::flags"]
+        [::core::mem::offset_of!(ogb_scripted_input, flags) - 46usize];
+    ["Offset of field: ogb_scripted_input::reserved0"]
+        [::core::mem::offset_of!(ogb_scripted_input, reserved0) - 47usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_controls"][::core::mem::size_of::<ogb_controls>() - 8usize];
+    ["Alignment of ogb_controls"][::core::mem::align_of::<ogb_controls>() - 4usize];
+    ["Offset of field: ogb_controls::struct_size"]
+        [::core::mem::offset_of!(ogb_controls, struct_size) - 0usize];
+    ["Offset of field: ogb_controls::abi_version"]
+        [::core::mem::offset_of!(ogb_controls, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_present"][::core::mem::size_of::<ogb_present>() - 8usize];
+    ["Alignment of ogb_present"][::core::mem::align_of::<ogb_present>() - 4usize];
+    ["Offset of field: ogb_present::struct_size"]
+        [::core::mem::offset_of!(ogb_present, struct_size) - 0usize];
+    ["Offset of field: ogb_present::abi_version"]
+        [::core::mem::offset_of!(ogb_present, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_humanoid_model_data"][::core::mem::size_of::<ogb_humanoid_model_data>() - 8usize];
+    ["Alignment of ogb_humanoid_model_data"]
+        [::core::mem::align_of::<ogb_humanoid_model_data>() - 4usize];
+    ["Offset of field: ogb_humanoid_model_data::struct_size"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, struct_size) - 0usize];
+    ["Offset of field: ogb_humanoid_model_data::abi_version"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_palette_data"][::core::mem::size_of::<ogb_palette_data>() - 8usize];
+    ["Alignment of ogb_palette_data"][::core::mem::align_of::<ogb_palette_data>() - 4usize];
+    ["Offset of field: ogb_palette_data::struct_size"]
+        [::core::mem::offset_of!(ogb_palette_data, struct_size) - 0usize];
+    ["Offset of field: ogb_palette_data::abi_version"]
+        [::core::mem::offset_of!(ogb_palette_data, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_world_wanted"][::core::mem::size_of::<ogb_world_wanted>() - 8usize];
+    ["Alignment of ogb_world_wanted"][::core::mem::align_of::<ogb_world_wanted>() - 4usize];
+    ["Offset of field: ogb_world_wanted::struct_size"]
+        [::core::mem::offset_of!(ogb_world_wanted, struct_size) - 0usize];
+    ["Offset of field: ogb_world_wanted::abi_version"]
+        [::core::mem::offset_of!(ogb_world_wanted, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_world_offer"][::core::mem::size_of::<ogb_world_offer>() - 8usize];
+    ["Alignment of ogb_world_offer"][::core::mem::align_of::<ogb_world_offer>() - 4usize];
+    ["Offset of field: ogb_world_offer::struct_size"]
+        [::core::mem::offset_of!(ogb_world_offer, struct_size) - 0usize];
+    ["Offset of field: ogb_world_offer::abi_version"]
+        [::core::mem::offset_of!(ogb_world_offer, abi_version) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_local_player"][::core::mem::size_of::<ogb_local_player>() - 16usize];
+    ["Alignment of ogb_local_player"][::core::mem::align_of::<ogb_local_player>() - 4usize];
+    ["Offset of field: ogb_local_player::state"]
+        [::core::mem::offset_of!(ogb_local_player, state) - 0usize];
+    ["Offset of field: ogb_local_player::sim_id"]
+        [::core::mem::offset_of!(ogb_local_player, sim_id) - 4usize];
+    ["Offset of field: ogb_local_player::last_refusal"]
+        [::core::mem::offset_of!(ogb_local_player, last_refusal) - 8usize];
+    ["Offset of field: ogb_local_player::refusal_serial"]
+        [::core::mem::offset_of!(ogb_local_player, refusal_serial) - 12usize];
+};
+unsafe extern "C" {
+    pub fn ogb_abi_version() -> u32;
+    pub fn ogb_backend_token(out: *mut ::core::ffi::c_char, capacity: u32) -> u32;
+    pub fn ogb_set_log_sink(fn_: ogb_log_fn, ctx: *mut ::core::ffi::c_void);
+    pub fn ogb_peer_config_init(config: *mut ogb_peer_config, role: u32) -> ogb_status;
+    pub fn ogb_peer_config_identity(
+        config: *const ogb_peer_config,
+        out_identity: *mut u8,
+    ) -> ogb_status;
+    pub fn ogb_peer_create(
+        config: *const ogb_peer_config,
+        out_peer: *mut *mut ogb_peer,
+    ) -> ogb_status;
+    pub fn ogb_peer_open(peer: *mut ogb_peer) -> ogb_status;
+    pub fn ogb_peer_start_session(peer: *mut ogb_peer) -> ogb_status;
+    pub fn ogb_peer_frame(peer: *mut ogb_peer, frame_delta_seconds: f64) -> ogb_status;
+    pub fn ogb_peer_stop(peer: *mut ogb_peer) -> ogb_status;
+    pub fn ogb_peer_destroy(peer: *mut ogb_peer) -> ogb_status;
+    pub fn ogb_peer_info_get(peer: *mut ogb_peer, out_info: *mut ogb_peer_info) -> ogb_status;
+    pub fn ogb_peer_counters(peer: *mut ogb_peer, out_counters: *mut ogb_counters) -> ogb_status;
+    pub fn ogb_peer_brawlers(
+        peer: *mut ogb_peer,
+        out: *mut ogb_brawler,
+        element_size: u32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_peer_poses(
+        peer: *mut ogb_peer,
+        out: *mut ogb_pose,
+        element_size: u32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_peer_anchor(peer: *mut ogb_peer, out_anchor: *mut f64) -> ogb_status;
+    pub fn ogb_peer_set_scripted_input(
+        peer: *mut ogb_peer,
+        local_index: u32,
+        input: *const ogb_scripted_input,
+    ) -> ogb_status;
+    pub fn ogb_peer_set_controls(
+        peer: *mut ogb_peer,
+        local_index: u32,
+        controls: *const ogb_controls,
+    ) -> ogb_status;
+    pub fn ogb_peer_present(peer: *mut ogb_peer, out_present: *mut ogb_present) -> ogb_status;
+    pub fn ogb_humanoid_model(out_model: *mut ogb_humanoid_model_data) -> ogb_status;
+    pub fn ogb_palette(out_palette: *mut ogb_palette_data) -> ogb_status;
+    pub fn ogb_peer_world_wanted(
+        peer: *mut ogb_peer,
+        out_wanted: *mut ogb_world_wanted,
+    ) -> ogb_status;
+    pub fn ogb_peer_world_offer(peer: *mut ogb_peer, offer: *const ogb_world_offer) -> ogb_status;
+    pub fn ogb_peer_local_player_join(peer: *mut ogb_peer, out_local_index: *mut u8) -> ogb_status;
+    pub fn ogb_peer_local_player_leave(peer: *mut ogb_peer, out_local_index: *mut u8)
+    -> ogb_status;
+    pub fn ogb_peer_local_player_request(
+        peer: *mut ogb_peer,
+        op: u8,
+        local_index: u8,
+    ) -> ogb_status;
+    pub fn ogb_peer_local_players(
+        peer: *mut ogb_peer,
+        out: *mut ogb_local_player,
+        element_size: u32,
+        out_count: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_peer_local_player_notice(
+        peer: *mut ogb_peer,
+        out: *mut ::core::ffi::c_char,
+        capacity: u32,
+        out_length: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_local_coop_key_names(
+        out_add: *mut *const ::core::ffi::c_char,
+        out_remove: *mut *const ::core::ffi::c_char,
+    ) -> ogb_status;
+}

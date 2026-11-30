@@ -24,6 +24,8 @@ wrong.
 - It holds the data types of the contract (the layout, chunk coordinates, sample rectangles, height encodings, holes,
   the triangulation diagonal, chunks and host tiles, the content hash, the world manifest and its identity), the
   `TerrainProvider` trait, and three stand-in providers: `FlatTerrain`, `TiledTerrain` and `SeededTerrain`.
+- It also holds `SampledTerrain`, a provider over a host's point-sampled height function, and a conformance helper that
+  any provider's tests can run (§13).
 - What it does not hold: the Jolt heightfield shape and its quantisation range (task 8), static batches and rule R
   (task 27), the anchored frame (task 13), the C ABI's recomputation of the hash and the `[Terrain.Chunk]` log line
   (task 11).
@@ -222,14 +224,15 @@ pub trait TerrainProvider {
   spawn to the ground with a simulation sweep instead; `height_at` gives the sweep its start.
 - At a lattice sample, `height_at` returns that sample's height bit for bit; between samples it equals
   `Chunk::surface_height` of the chunk that holds the point (the test `height_at_is_the_triangulated_surface_of_the_chunks`).
-- The stand-ins are `Send`, so a host can generate on a worker thread.
+- The stand-ins and `SampledTerrain` are `Send`, so a host can generate on a worker thread.
 
 ## 10. The stand-ins
 
 All three use the stand-in layout (N = 64, s = 1.0, origin 0, F32), or another grid through `with_grid`. Each has a
-synchronous `chunk(coord)`, a pure function of its parameters and the coordinate, and a generator version of 1. Each
-sample is a function of its lattice index only, so neighbours' shared edges are computed from the same inputs and are
-bit-identical (§2).
+synchronous `chunk(coord)`, a pure function of its parameters and the coordinate, and a generator version of 1.
+`lattice_height(i, j)` returns one lattice sample's height, so a test can wrap a stand-in as a point-sampled height
+function (§13). Each sample is a function of its lattice index only, so neighbours' shared edges are computed from the
+same inputs and are bit-identical (§2).
 
 - **`FlatTerrain`**: every sample is one height; the height bounds are that height. Its production is
   `Seeded { seed: 0 }`.
@@ -275,12 +278,13 @@ seed 1) and [−1.86, 2.15] m (tiled, seed 7, P = 3).
 ## 11. The tests
 
 `crates/og-terrain/tests/contract.rs` checks the contract types; `crates/og-terrain/tests/standins.rs` checks the
-stand-ins. Each test that guards an acceptance criterion has been seen failing against a poisoned copy of the crate; the
-poisons and their results are in the task's impl notes (task 7).
+stand-ins; `crates/og-terrain/tests/sampled.rs` checks `SampledTerrain` and the conformance helper (§13). Each test that
+guards an acceptance criterion has been seen failing against a poisoned copy of the crate; the poisons and their results
+are in the tasks' impl notes (tasks 7 and 23a).
 
 ## 12. Assumptions about a host's world: checks to run against its code
 
-Each assumption is phrased as a check. Task 22 runs them against the host game, and every engine adapter runs them
+Each assumption is phrased as a check. Task 22 runs them against a host game, and every engine adapter runs them
 against its host. "If false" says what changes.
 
 | # | Check against the host's code | If false |
@@ -311,3 +315,129 @@ against its host. "If false" says what changes.
 | A24 | Its world is centred near (0, 0, 0), and its half-diagonal is at most R_ok (task 14) | Zones, a moving anchor or double precision (task 40) |
 | A25 | Its players stay in one cluster, rarely more than 100 m apart | One shared origin cannot follow them all (task 40) |
 | A26 | A session has at most 8 brawlers (`kMaxSimulatableSlots`, `extern/og-simulation/OGSimulation/BodySlotOccupancy.h`; the user confirmed on 2026-11-28 that no world needs more) | Raise the slot count in og-sim, and every table sized by it |
+
+## 13. Point-sampled hosts
+
+Many worlds have no stored tiles: their terrain is a pure height function h(x, z) of a seed, evaluated wherever a
+height is needed (value or gradient noise, fBm and the like). Such a host does not need §3's re-cut. `SampledTerrain`
+(`crates/og-terrain/src/sampled.rs`) is a `TerrainProvider` over that function, and the conformance helper
+(`crates/og-terrain/src/conformance.rs`) checks any provider against this contract. Neither names or knows a host.
+
+### Construction
+
+`SampledTerrain::new(layout, generator_version, generator_params_hash, evaluation, height)`:
+
+- `layout` is the host's `TerrainLayout` (§2). It must pass `TerrainLayout::validate` (else `SampledError::Layout`) and
+  use the F32 encoding, because the function returns f32 metres (else `SampledError::Encoding`). Its height bounds are
+  the host's claim; the conformance helper checks every sample against them.
+- `generator_version` and `generator_params_hash` are passed through to the trait, and so into the manifest (§8). The
+  host chooses them: the version changes with its generator's code, and the parameter hash covers every parameter that
+  changes the output, such as the seed, the octaves and the scales.
+- `height` is any `Fn(f64, f64) -> f32` that is `Send + Sync + 'static` (`HeightFn`). It is called with a lattice
+  sample's world x and z in metres and returns world Y in metres.
+- `evaluation` is `Evaluation::OnPoll` or `Evaluation::WorkerThread`.
+  - `OnPoll` evaluates a chunk inside `poll`, on the caller's thread.
+  - `WorkerThread` starts one thread, named `og-terrain-sampled` (`SAMPLED_WORKER_THREAD_NAME`), which evaluates the
+    requested chunks one after another. A failed spawn returns `SampledError::WorkerSpawn`.
+
+### What it guarantees
+
+- **Requests (§3).** Only a chunk's rectangle is accepted; any other returns `RequestError::NotAChunkRect`, and nothing
+  is queued.
+- **Order.** `poll` returns chunks in request order with either evaluation.
+  - `OnPoll` uses the stand-ins' FIFO.
+  - The worker is a single thread that reads one request channel and answers on one chunk channel, so it finishes
+    chunks in request order. With the worker, `poll` returns `None` until the next chunk is ready, because requests are
+    asynchronous (§3).
+  - It is one thread, not a pool, because a pool returns chunks in completion order. The test
+    `poll_keeps_request_order_with_the_worker_thread_off_and_on` makes the first chunk slow, and a pool of two
+    threads fails it.
+- **Positions in f64.** Sample (I, J) is evaluated at exactly `TerrainLayout::sample_x`(I) and `sample_z`(J), that is
+  origin + I·s computed in f64 (§2). An f32 computation would hand the function other positions:
+  - with the stand-ins' s = 1 and origin 0, an f32 sum is exact only up to 2²⁴ samples (16 777 km);
+  - with a spacing such as 0.1 m it already differs at I = 3, and with an origin that is not an f32 (1000.1 m, say) at
+    I = 0.
+  - The test `a_closure_reproducing_seeded_terrain_gives_its_chunk_hashes_bit_for_bit` evaluates a block of chunks
+    near 300 000 · 64 samples, beyond 2²⁴. Summing x in f32 there changes the first chunk's hash, while the block at
+    the origin still matches.
+- **Shared edges (§2).** Every sample is evaluated from its lattice index alone, so two neighbours evaluate their shared
+  edge at the same (x, z). The edge is bit-identical whenever the function is deterministic.
+- **`height_at` (§9).** It evaluates the four corners of the quad that holds (x, z) and interpolates them with
+  `Chunk::surface_height` on a one-cell chunk. So it equals the surface of the chunk that holds the point, without
+  generating that chunk.
+- **Synchronous access.** `chunk(coord)` and `lattice_height(i, j)` evaluate on the caller's thread, as the stand-ins'
+  `chunk` and `lattice_height` do.
+- **Panics.** A panic in the function on the worker thread is raised again, with its payload, by the next `poll` that
+  finds the worker gone. With `OnPoll` it panics inside `poll` directly.
+- **Drop.** Dropping the provider closes both channels and joins the worker. The worker finishes the chunk in progress
+  and drops the rest of its queue; it never drains the queue (the test
+  `dropping_the_provider_stops_the_worker_after_the_chunk_in_progress`).
+- **No holes.** Its chunks are F32 with no hole mask. A host with holes is not purely point-sampled; it needs its own
+  provider, or the triangle-mesh fallback (§5).
+
+What it cannot guarantee is the function itself. A6 and A7 (§12) remain checks against the host's code: the function
+must be pure in (seed, x, z) and give the same f32 bits on every machine. The conformance helper tests this inside one
+process, across instances and threads; a pinned golden chunk extends the test across builds and machines.
+
+### The conformance helper
+
+`check_conformance(make, &spec)` returns a `ConformanceReport`, or a `ConformanceError` when the provider breaks the
+request protocol. It adds no dependency; it is in the crate, not in a test module, so a host's adapter can call it from
+its own tests.
+
+- `make` builds a fresh provider. It is called three times: twice on the calling thread, and once on a scoped second
+  thread, so the provider need not be `Send`.
+- `ConformanceSpec` holds:
+  - the `ChunkBlock` to fetch (`ChunkBlock::around(centre, radius)` or `ChunkBlock::new(min, side)`);
+  - an optional `GoldenChunk { coord, hash }`;
+  - optional limits on the maximum slope (degrees) and on the diagonal difference (metres);
+  - a timeout. `ConformanceSpec::new(block)` sets no golden chunk, no limits and `DEFAULT_CONFORMANCE_TIMEOUT`
+    (120 s).
+- **Fetching.** `fetch_block` and `fetch_chunks` request each chunk's rectangle, then poll, yielding the thread, until
+  every chunk has arrived. They fail with a `ConformanceError` when:
+  - a request is refused;
+  - the timeout passes;
+  - a chunk arrives out of request order;
+  - `Chunk::validate` refuses a chunk;
+  - a chunk's N or s differs from the layout.
+
+**The checks.** Each failed check adds a `ConformanceFailure` to the report; `passed()` is true when there is none.
+
+| Check | Fails when |
+|---|---|
+| Shared edges | for every east and every north neighbour pair in the block, a sample of the shared edge differs in its f32 bits (`to_bits`) or its hole flag. One failure per sample; a one-ulp nudge fails |
+| Two instances | the second instance's content hashes of the block differ from the first's; the report names the first chunk that differs |
+| Two threads | the instance built on the second thread differs in the same way |
+| Golden chunk | the first instance's content hash of `golden.coord` is not `golden.hash` |
+| Bounds | a sample is not finite or lies outside the layout's [`min_height`, `max_height`] |
+| Slope limit (optional) | the largest slope in the block exceeds the limit |
+| Diagonal limit (optional) | the largest diagonal difference exceeds the limit |
+
+**The measurements**, which the report always carries:
+- **The slope histogram** (`slope_histogram`). It covers every triangle of og's split (§6), except triangles with a hole
+  sample (Jolt's footprint, §5).
+  - A triangle's slope is the arctangent of its gradient's magnitude, in degrees.
+  - There are 18 bins of 5° (`SLOPE_BINS`, `SLOPE_BIN_DEGREES`), the last one including 90°, plus the maximum.
+  - The arctangent is used only for this measurement and is never hashed.
+- **The diagonal difference** (`diagonal_difference`). For each quad without a hole corner, it is
+  |(h00 + h11) − (h10 + h01)| / 2, and the report keeps the largest value and its quad.
+  - This is the largest vertical gap between og's triangulation (§6) and the other diagonal's.
+  - Both surfaces are linear on each of the four triangles that the two diagonals cut, and they agree at the corners.
+    So the gap is 0 at the corners and largest at the quad's centre, where og's surface is (h00 + h11) / 2 and the
+    other one (h10 + h01) / 2.
+  - A host that renders with the other diagonal (A19) draws its ground up to this far from the collision surface.
+  - The difference is 0 for any plane.
+
+Measured over the 5 × 5 block around chunk (0, 0), with a 30° slope limit (the test
+`the_conformance_helper_passes_on_the_stand_ins`):
+
+| Provider | Passed | Max slope | Triangles per 5° bin, from 0° | Max diagonal difference |
+|---|---|---|---|---|
+| `FlatTerrain` (2.5 m) | yes | 0° | 204 800 | 0 m |
+| `TiledTerrain` (seed 7, P = 3) | yes | 10.955° | 170 723, 33 965, 112 | 0.0188 m |
+| `SeededTerrain` (seed 1), golden chunk pinned | yes | 8.740° | 188 699, 16 101 | 0.0099 m |
+| `SampledTerrain` over `SeededTerrain`'s function, both evaluations | yes | the same as `SeededTerrain`, hash for hash | | |
+
+The test `the_conformance_helper_fails_on_a_one_ulp_edge_nudge` raises one shared-edge sample of chunk (1, 0) by one
+ulp; the report holds exactly that one failure. The test `the_conformance_helper_reports_each_kind_of_failure` makes
+each of the other checks fail once.

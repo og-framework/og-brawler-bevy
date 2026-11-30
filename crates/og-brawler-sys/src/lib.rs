@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/OgbCrates-rationale.md
 
-use core::ffi::c_char;
+#![allow(non_camel_case_types, non_upper_case_globals)]
 
-pub const OGB_ABI_VERSION: u32 = 0;
+mod bindings;
 
-unsafe extern "C" {
-    pub fn ogb_abi_version() -> u32;
+pub use bindings::*;
 
-    pub fn ogb_backend_token(out: *mut c_char, capacity: u32) -> u32;
+use std::sync::OnceLock;
+
+/// `Ok` when the linked library reports `OGB_ABI_VERSION`, else `Err` with the version it reports; read once per process.
+pub fn check_abi_version() -> Result<(), u32> {
+    static LINKED: OnceLock<u32> = OnceLock::new();
+    let linked = *LINKED.get_or_init(|| unsafe { ogb_abi_version() });
+    if linked == OGB_ABI_VERSION {
+        Ok(())
+    } else {
+        Err(linked)
+    }
 }

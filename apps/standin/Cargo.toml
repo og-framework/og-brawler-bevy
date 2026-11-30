@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BUSL-1.1
-# docs/OgbCrates-rationale.md
+# docs/OgbCrates-rationale.md · docs/Standin-rationale.md
 
 [package]
 name = "standin"
@@ -11,3 +11,6 @@ publish.workspace = true
 
 [dependencies]
 og-brawler.workspace = true
+bevy_og_brawler = { path = "../../crates/bevy_og_brawler" }
+bevy = { version = "=0.19.1", default-features = false, features = ["std", "multi_threaded"] }
+log = "0.4.35"

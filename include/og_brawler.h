@@ -1,6 +1,6 @@
 #pragma once
 // SPDX-License-Identifier: BUSL-1.1
-// docs/OgbCapi-rationale.md
+// docs/OgbCapi-rationale.md · docs/OgbCapi-guards.md
 
 #include <stdint.h>
 
@@ -10,9 +10,273 @@ extern "C" {
 
 #define OGB_ABI_VERSION 0u
 
+#define OGB_MAX_SPAWN_POINTS 8u
+#define OGB_MAX_LOCAL_PLAYERS 4u
+#define OGB_MAX_BRAWLERS 8u
+#define OGB_WORLD_IDENTITY_BYTES 32u
+#define OGB_NO_LOCAL_INDEX 255u
+
+typedef int32_t ogb_status;
+
+#define OGB_OK 0
+#define OGB_INVALID_ARGUMENT 1
+#define OGB_BAD_SIZE 2
+#define OGB_BAD_VERSION 3
+#define OGB_WRONG_THREAD 4
+#define OGB_BAD_STATE 5
+#define OGB_ALREADY_STARTED 6
+#define OGB_NOT_READY 7
+#define OGB_WRONG_ROLE 8
+#define OGB_OPEN_FAILED 9
+#define OGB_NOT_IMPLEMENTED 10
+#define OGB_LOCAL_PLAYER_LIMIT 11
+#define OGB_NOT_CONNECTED 12
+#define OGB_NO_LOCAL_PLAYER 13
+
+#define OGB_ROLE_AUTHORITY 1u
+#define OGB_ROLE_CLIENT 2u
+
+#define OGB_LOG_INFO 0u
+#define OGB_LOG_WARNING 1u
+#define OGB_LOG_ERROR 2u
+
+#define OGB_PHASE_CREATED 0u
+#define OGB_PHASE_OPENED 1u
+#define OGB_PHASE_STARTED 2u
+#define OGB_PHASE_STOPPED 3u
+
+#define OGB_LINK_NONE 0u
+#define OGB_LINK_CONNECTING 1u
+#define OGB_LINK_CONNECTED 2u
+#define OGB_LINK_DISCONNECTED 3u
+
+#define OGB_DISCONNECT_NONE 0u
+#define OGB_DISCONNECT_TIMEOUT 1u
+#define OGB_DISCONNECT_CLOSED_BY_PEER 2u
+#define OGB_DISCONNECT_LOCAL_CLOSE 3u
+#define OGB_DISCONNECT_RESUME_FAILED 4u
+#define OGB_DISCONNECT_PROTOCOL_ERROR 5u
+#define OGB_DISCONNECT_REJECTED 6u
+#define OGB_DISCONNECT_CONNECT_FAILED 7u
+#define OGB_DISCONNECT_SERVER_KEY_MISMATCH 8u
+
+#define OGB_POSE_APPLIED 1u
+#define OGB_POSE_HAS_ROTATION 2u
+
+typedef struct ogb_peer ogb_peer;
+
+typedef void (*ogb_log_fn)(void* ctx, uint32_t level, const char* line);
+
+typedef struct ogb_peer_config
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	uint32_t role;
+	uint16_t bind_port;
+	uint16_t server_port;
+	uint8_t  bind_address[4];
+	uint8_t  server_address[4];
+	uint8_t  build_identity_seed[32];
+	float    floor_half_extents[3];
+	float    floor_center[3];
+	uint32_t spawn_point_count;
+	float    spawn_points[8][3];
+	uint32_t has_kill_plane;
+	float    kill_plane_height;
+	uint32_t max_players;
+	uint32_t max_local_players_per_connection;
+	uint32_t seat_primary_on_connect;
+	uint32_t reserved0;
+} ogb_peer_config;
+
+typedef struct ogb_peer_info
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	uint32_t role;
+	uint32_t phase;
+	uint32_t link_state;
+	uint32_t disconnect_reason;
+	uint16_t bound_port;
+	uint16_t reserved0;
+	uint32_t own_sim_id;
+} ogb_peer_info;
+
+typedef struct ogb_counters
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	uint64_t frames;
+	uint32_t brawlers_registered;
+	uint32_t registration_refusals;
+	uint32_t connections_joined;
+	uint32_t connections_left;
+	uint32_t prediction_tick;
+	uint32_t authority_tick;
+	uint32_t clock_stalls;
+	uint32_t clock_skips;
+	uint32_t clock_hard_resyncs;
+	uint32_t reserved0;
+} ogb_counters;
+
+typedef struct ogb_brawler
+{
+	uint32_t sim_id;
+	uint8_t  local_index;
+	uint8_t  is_local;
+	uint8_t  reserved0;
+	uint8_t  reserved1;
+} ogb_brawler;
+
+typedef struct ogb_pose
+{
+	uint32_t sim_id;
+	uint32_t flags;
+	float    local[3];
+	float    rotation[4];
+	uint32_t reserved0;
+	double   world[3];
+} ogb_pose;
+
+typedef struct ogb_scripted_input
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	float    aim_direction[3];
+	float    move_stick[2];
+	float    move_direction_world[3];
+	uint32_t triggered_action_id;
+	uint8_t  attack_left;
+	uint8_t  attack_right;
+	uint8_t  flags;
+	uint8_t  reserved0;
+} ogb_scripted_input;
+
+typedef struct ogb_controls
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_controls;
+
+typedef struct ogb_present
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_present;
+
+typedef struct ogb_humanoid_model_data
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_humanoid_model_data;
+
+typedef struct ogb_palette_data
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_palette_data;
+
+typedef struct ogb_world_wanted
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_world_wanted;
+
+typedef struct ogb_world_offer
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+} ogb_world_offer;
+
+typedef struct ogb_local_player
+{
+	uint32_t state;
+	uint32_t sim_id;
+	uint32_t last_refusal;
+	uint32_t refusal_serial;
+} ogb_local_player;
+
+#ifdef __cplusplus
+#define OGB_ABI_ASSERT(condition, message) static_assert(condition, message)
+#define OGB_ALIGNOF(type) alignof(type)
+#else
+#define OGB_ABI_ASSERT(condition, message) _Static_assert(condition, message)
+#define OGB_ALIGNOF(type) _Alignof(type)
+#endif
+
+OGB_ABI_ASSERT(sizeof(ogb_peer_config) == 204u && OGB_ALIGNOF(ogb_peer_config) == 4u, "ogb_peer_config is 204 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_peer_info) == 32u && OGB_ALIGNOF(ogb_peer_info) == 4u, "ogb_peer_info is 32 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_counters) == 56u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 56 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_brawler) == 8u && OGB_ALIGNOF(ogb_brawler) == 4u, "ogb_brawler is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_pose) == 64u && OGB_ALIGNOF(ogb_pose) == 8u, "ogb_pose is 64 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_scripted_input) == 48u && OGB_ALIGNOF(ogb_scripted_input) == 4u,
+	"ogb_scripted_input is 48 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_controls) == 8u && OGB_ALIGNOF(ogb_controls) == 4u, "ogb_controls is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_present) == 8u && OGB_ALIGNOF(ogb_present) == 4u, "ogb_present is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_humanoid_model_data) == 8u && OGB_ALIGNOF(ogb_humanoid_model_data) == 4u,
+	"ogb_humanoid_model_data is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_palette_data) == 8u && OGB_ALIGNOF(ogb_palette_data) == 4u, "ogb_palette_data is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_world_wanted) == 8u && OGB_ALIGNOF(ogb_world_wanted) == 4u, "ogb_world_wanted is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_world_offer) == 8u && OGB_ALIGNOF(ogb_world_offer) == 4u, "ogb_world_offer is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_local_player) == 16u && OGB_ALIGNOF(ogb_local_player) == 4u, "ogb_local_player is 16 bytes, aligned to 4");
+
 uint32_t ogb_abi_version(void);
 
 uint32_t ogb_backend_token(char* out, uint32_t capacity);
+
+void ogb_set_log_sink(ogb_log_fn fn, void* ctx);
+
+ogb_status ogb_peer_config_init(ogb_peer_config* config, uint32_t role);
+
+ogb_status ogb_peer_config_identity(const ogb_peer_config* config, uint8_t out_identity[32]);
+
+ogb_status ogb_peer_create(const ogb_peer_config* config, ogb_peer** out_peer);
+
+ogb_status ogb_peer_open(ogb_peer* peer);
+
+ogb_status ogb_peer_start_session(ogb_peer* peer);
+
+ogb_status ogb_peer_frame(ogb_peer* peer, double frame_delta_seconds);
+
+ogb_status ogb_peer_stop(ogb_peer* peer);
+
+ogb_status ogb_peer_destroy(ogb_peer* peer);
+
+ogb_status ogb_peer_info_get(ogb_peer* peer, ogb_peer_info* out_info);
+
+ogb_status ogb_peer_counters(ogb_peer* peer, ogb_counters* out_counters);
+
+ogb_status ogb_peer_brawlers(ogb_peer* peer, ogb_brawler* out, uint32_t element_size, uint32_t capacity, uint32_t* out_count);
+
+ogb_status ogb_peer_poses(ogb_peer* peer, ogb_pose* out, uint32_t element_size, uint32_t capacity, uint32_t* out_count);
+
+ogb_status ogb_peer_anchor(ogb_peer* peer, double out_anchor[3]);
+
+ogb_status ogb_peer_set_scripted_input(ogb_peer* peer, uint32_t local_index, const ogb_scripted_input* input);
+
+ogb_status ogb_peer_set_controls(ogb_peer* peer, uint32_t local_index, const ogb_controls* controls);
+
+ogb_status ogb_peer_present(ogb_peer* peer, ogb_present* out_present);
+
+ogb_status ogb_humanoid_model(ogb_humanoid_model_data* out_model);
+
+ogb_status ogb_palette(ogb_palette_data* out_palette);
+
+ogb_status ogb_peer_world_wanted(ogb_peer* peer, ogb_world_wanted* out_wanted);
+
+ogb_status ogb_peer_world_offer(ogb_peer* peer, const ogb_world_offer* offer);
+
+ogb_status ogb_peer_local_player_join(ogb_peer* peer, uint8_t* out_local_index);
+
+ogb_status ogb_peer_local_player_leave(ogb_peer* peer, uint8_t* out_local_index);
+
+ogb_status ogb_peer_local_player_request(ogb_peer* peer, uint8_t op, uint8_t local_index);
+
+ogb_status ogb_peer_local_players(ogb_peer* peer, ogb_local_player out[8], uint32_t element_size, uint32_t* out_count);
+
+ogb_status ogb_peer_local_player_notice(ogb_peer* peer, char* out, uint32_t capacity, uint32_t* out_length);
+
+ogb_status ogb_local_coop_key_names(const char** out_add, const char** out_remove);
 
 #ifdef __cplusplus
 }
