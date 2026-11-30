@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BUSL-1.1
+# docs/OgbBuild-rationale.md
+og-simulation        lib   extern/og-simulation        Plugins/OGSimulation/Source/OGSimulation/og-simulation          https://github.com/og-framework/og-simulation.git
+og-simulation-jolt   lib   extern/og-simulation-jolt   Plugins/OGSimulation/Source/OGSimulationJolt/og-simulation-jolt https://github.com/og-framework/og-simulation-jolt.git
+og-net               lib   extern/og-net               Plugins/OGSimulation/Source/OGNet/og-net                        https://github.com/og-framework/og-net.git
+og-sim-session       lib   extern/og-sim-session       Plugins/OGSimulation/Source/og-sim-session                      https://github.com/og-framework/og-sim-session.git
+og-brawler           lib   extern/og-brawler           Plugins/OGBrawler/Source/OGBrawler/og-brawler                   https://github.com/og-framework/og-brawler.git
+og-simulation-tests  test  extern/og-simulation-tests  Source/OGSimulationTests/extern/og-simulation-tests             https://github.com/og-framework/og-simulation-tests.git
+og-brawler-tests     test  extern/og-brawler-tests     Source/OGBrawlerTests/extern/og-brawler-tests                   https://github.com/og-framework/og-brawler-tests.git

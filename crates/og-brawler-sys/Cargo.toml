@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BUSL-1.1
+# docs/OgbCrates-rationale.md
+
+[package]
+name = "og-brawler-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "og_brawler_capi"
+build = "build.rs"
+
+[build-dependencies]
+cmake.workspace = true

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BUSL-1.1
+# docs/OgbBuild-rationale.md
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/og-brawler-sys",
+    "crates/og-brawler",
+    "crates/og-terrain",
+    "crates/bevy_og_brawler",
+    "apps/standin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "BUSL-1.1"
+publish = false
+
+[workspace.dependencies]
+og-brawler-sys = { path = "crates/og-brawler-sys" }
+og-brawler = { path = "crates/og-brawler" }
+cmake = "0.1.58"
