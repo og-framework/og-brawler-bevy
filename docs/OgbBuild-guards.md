@@ -3,6 +3,8 @@
 
 Prohibitions for `crates/og-brawler-sys/build.rs`. Each has a tag at its site. Ids are never reused.
 
+<!-- lint-external-ref: println! -- Rust std's printing macro, called in crates/og-brawler-sys/build.rs; std's macros are not declared in this tree -->
+
 ## G-01 — keep the `rerun-if-changed` line for each source directory
 
 - **Site:** `crates/og-brawler-sys/build.rs`, the `println!` inside the loop over the source map's `lib` entries.

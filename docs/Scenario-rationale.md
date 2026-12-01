@@ -16,6 +16,9 @@ python tools/scenario/test_check.py
 Run from the repository root after `cargo build -p standin`; `run.py` uses `target/debug/standin.exe` by default.
 `runs/` is ignored by git.
 
+<!-- lint-external-ref: t6_badseed -- a run's tag: run.py's output folder runs/t6_badseed, which git ignores and the lint does not index -->
+<!-- lint-external-ref: test_the_baseline_counts_a_known_log -- a Python test method in tools/scenario/test_check.py; the lint does not index .py files -->
+
 ## 1. The timeline
 
 | Step | `run.py` | og-sim-session's scenario |

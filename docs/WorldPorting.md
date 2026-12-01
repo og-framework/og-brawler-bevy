@@ -23,7 +23,7 @@ re-verified here; each one is a check for the engine's own adapter task, not a p
 | W7 | **The match area and the spawn placements,** from the host's level data | Unreal: `APlayerStart`; Godot: a `Marker3D` group; Unity: a tag (R1). The spawn points go into the manifest (review M-3) | A12, A26 |
 | W8 | **Events and commands:** consume the authority-confirmed events; send match commands on the frame thread | Find where the host's gameplay consumes og events. Confirm that only confirmed events drive it: a predicted event may be retracted (task 29). Find where it sends match commands and confirm they leave from the frame thread | — |
 | W9 | **The host's dynamic objects:** choose (a) ignore, (b) kinematic statics whose pose is a function of the tick, (c) toggleable statics (a bit in synced state), or (d) one-way effects only | Never feed a body the host simulates into og's statics: it cannot take part in rollback | A15, A22 |
-| W10 | **The render origin:** draw relative to the anchor, or compose `local + anchor` with the host's own floating origin | Find the host's render origin. Confirm it composes `local + anchor` in f64: poses arrive as f32 local plus the f64 anchor, and as f64 world (design §14.1) | A14 |
+| W10 | **The render origin:** draw relative to the anchor, or compose `local + anchor` with the host's own floating origin | Find the host's render origin. Confirm it composes `local + anchor` in f64, or that it draws relative to the anchor, subtracting it in f64: poses arrive as f32 local plus the f64 anchor, and as f64 world (design §14.1) | A14 |
 
 ## Where each engine starts (R1 §4; checks, not facts)
 

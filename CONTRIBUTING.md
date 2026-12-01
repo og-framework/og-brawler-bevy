@@ -85,8 +85,11 @@ maintained in og-brawler-unreal's `tools/lint/`. A reviewer runs them against th
 repository's folders. Pass the arrays through `-Command`, because `pwsh -File` turns `a,b` into one string:
 ```
 pwsh -NoProfile -Command "& '<og-brawler-unreal>\tools\lint\guard_tag_lint.ps1' -RepoRoot 'C:\dev\og-brawler-bevy' -SourceRoots @('include','cpp','crates','apps') -DocDirs @('docs') -SourceExtensions @('.h','.cpp','.rs')"
-pwsh -NoProfile -Command "& '<og-brawler-unreal>\tools\lint\doc_anchor_lint.ps1' -RepoRoot 'C:\dev\og-brawler-bevy' -DefaultDocDirs @('docs') -ScanRoots @('include','cpp','crates','apps','docs','extern') -ExternalNamespaces @('std','core','env','CStr')"
+pwsh -NoProfile -Command "& '<og-brawler-unreal>\tools\lint\doc_anchor_lint.ps1' -RepoRoot 'C:\dev\og-brawler-bevy' -DefaultDocDirs @('docs') -ScanRoots @('include','cpp','crates','apps','docs','extern') -ExternalNamespaces @('std','core','env','CStr') -RustStrict"
 ```
+`-RustStrict` also checks snake_case and SCREAMING_SNAKE names, `name!` macros and `.rs` paths. A doc that names
+something outside the lint's index (a CMake variable, an environment variable, a std or Bevy item) declares it with
+`<!-- lint-external-ref: TOKEN -- what it is and where it is defined -->`.
 
 ## Issues and pull requests
 

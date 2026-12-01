@@ -5,6 +5,8 @@ For `apps/standin` (og-brawler-bevy task 6): the headless stand-in host. One pro
 authority (`--server`) or a client (`--client … --headless`), each a Bevy app of `MinimalPlugins` and `bevy_og_brawler`'s
 plugin (`BevyOgBrawler-rationale.md`). The scenario harness (`Scenario-rationale.md`) runs four of them.
 
+<!-- lint-external-ref: multi_threaded -- a Cargo feature of the bevy crate, enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
+
 ## 1. The command line
 
 ```

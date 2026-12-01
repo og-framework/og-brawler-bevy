@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/BevyOgBrawler-rationale.md
 
+mod camera_lend;
+
+pub use camera_lend::{
+    CameraLendPlugin, CameraLendState, HostCameraLend, LentCameraPose, LentPose, SessionEntered,
+    SessionLeft, camera_free, camera_lent,
+};
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -29,11 +36,13 @@ impl OgBrawlerPlugin {
     }
 }
 
-/// The plugin's system sets: `Frame` in `PreUpdate`, `Present` in `Update`, `Stop` in `Last`.
+/// The plugin's system sets: `Frame` and `Lend` in `PreUpdate`, `Present` in `Update`, `Stop` in `Last`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OgBrawlerSystems {
     /// Posts the local inputs, runs the peer's frame and starts its session once it can.
     Frame,
+    /// Writes the lent pose into the host's camera, after `Frame`.
+    Lend,
     /// Spawns and despawns one entity per brawler and writes its pose.
     Present,
     /// Stops the session when the app exits.
@@ -224,6 +233,7 @@ impl Plugin for OgBrawlerPlugin {
             .add_systems(PreUpdate, drive_peer.in_set(OgBrawlerSystems::Frame))
             .add_systems(Update, present_brawlers.in_set(OgBrawlerSystems::Present))
             .add_systems(Last, stop_on_exit.in_set(OgBrawlerSystems::Stop));
+        camera_lend::install(app);
     }
 }
 

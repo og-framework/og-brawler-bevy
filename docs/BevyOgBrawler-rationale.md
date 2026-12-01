@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # bevy_og_brawler — rationale
 
-For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6): the Bevy plugin that owns one og-brawler session peer
-and drives it from Bevy's schedule. It sits on the safe crate `og-brawler` (`OgbCrates-rationale.md`) and adds no C++.
-There are no guards: the one rule that matters, the frame-thread rule, is the compiler's (§2).
+For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a): the Bevy plugin that owns
+one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate `og-brawler`
+(`OgbCrates-rationale.md`) and adds no C++. There are no guards: the frame-thread rule is the compiler's (§2), and the
+camera lend's rules are its tests' (§7, §8).
 
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
 <!-- lint-external-ref: NonSendMut -- Bevy's mutable non-Send resource parameter (bevy_ecs), not a file of this tree -->
@@ -11,13 +12,39 @@ There are no guards: the one rule that matters, the frame-thread rule, is the co
 <!-- lint-external-ref: App::run -- a method of Bevy's App (bevy_app), not a file of this tree -->
 <!-- lint-external-ref: Plugin::build -- the method of Bevy's Plugin trait (bevy_app) that OgBrawlerPlugin implements -->
 <!-- lint-external-ref: FixedUpdate -- Bevy's fixed-timestep schedule (bevy_app), not a file of this tree -->
+<!-- lint-external-ref: DefaultPlugins -- Bevy's default plugin group (bevy_internal), not a file of this tree -->
+<!-- lint-external-ref: PerspectiveProjection::fov -- a field of Bevy's perspective projection (bevy_camera) -->
+<!-- lint-external-ref: PerspectiveProjection::update -- a method of Bevy's perspective projection (bevy_camera) -->
+<!-- lint-external-ref: TransformSystems::Propagate -- Bevy's transform-propagation system set (bevy_transform) -->
+<!-- lint-external-ref: bevy_app -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_ecs -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_time -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_math -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_transform -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_camera -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock) and the bevy feature that builds it, not a crate of this tree -->
+<!-- lint-external-ref: bevy_asset -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_image -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_mesh -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_window -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_color -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: multi_threaded -- a Cargo feature of the bevy crate, enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
+<!-- lint-external-ref: spawn_on_external -- a method of bevy_tasks 0.19.1's Scope, which bevy_ecs's multi-threaded executor calls; not in this tree -->
+<!-- lint-external-ref: schedule/executor/multi_threaded.rs -- a source file of the bevy_ecs 0.19.1 crate from crates.io, not a file of this tree -->
+<!-- lint-external-ref: should_exit -- App::should_exit, a method of bevy_app 0.19.1 that ScheduleRunnerPlugin calls; not in this tree -->
 
 ## 1. Bevy and its features
 
 - **Version:** `bevy = "=0.19.1"`, the latest 0.19 patch release on crates.io on 2026-11-30 (0.19.0 was 2026-06-19,
   0.19.1 2026-08-13). D9 (amended 2026-11-30) pins the host game's minor version, 0.19. Licence: MIT OR Apache-2.0.
-- **Features:** `default-features = false` and `std`. The plugin needs only `bevy_app`, `bevy_ecs`, `bevy_time` and
-  `bevy_math`, which `bevy` always builds. A host adds its own features (rendering, windows); Cargo unifies them.
+- **Features:** `default-features = false`, `std` and `bevy_camera`. The plugin needs `bevy_app`, `bevy_ecs`,
+  `bevy_time`, `bevy_math` and `bevy_transform`, which `bevy` always builds, and `bevy_camera` for the camera lend (§8):
+  its `Projection` holds the fov the lend writes. A host adds its own features (rendering, windows); Cargo unifies them.
+- **`bevy_camera`'s footprint (task 24a):** a host with a `Camera3d` already builds it, so a host's build gains no
+  package. Our headless builds do: the built set (`cargo tree -e normal,build`, Windows MSVC target) grows from 93 to
+  155 packages for `bevy_og_brawler` and from 98 to 156 for `standin`, among them `bevy_asset`, `bevy_image`,
+  `bevy_mesh`, `bevy_window`, `bevy_color`, `image` and `wgpu-types`. Every new package is under permissive terms: MIT,
+  Apache-2.0, Zlib, MIT-0, BSD-2-Clause, BSD-3-Clause, CC0-1.0 or Unlicense, alone or as a choice. Task 16's windowed
+  stand-in (`DefaultPlugins`) builds them anyway.
 - `apps/standin` pins the same `=0.19.1` and adds `multi_threaded`. Two different exact pins of one semver-compatible
   line cannot resolve, so a drift between the two files is a `cargo` resolution error, not a silent second copy.
 - `log` 0.4.35 (MIT OR Apache-2.0) carries the plugin's own lines (§5).
@@ -41,13 +68,15 @@ There are no guards: the one rule that matters, the frame-thread rule, is the co
 | Set | Schedule | System | What it does |
 |---|---|---|---|
 | `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`. |
+| `OgBrawlerSystems::Lend` | `PreUpdate`, after `Frame` | `lend_host_camera` | While the session runs and the host names a perspective camera: writes `LentCameraPose` into its transform and fov, and writes `SessionEntered` and `SessionLeft` (§8). |
 | `OgBrawlerSystems::Present` | `Update` | `present_brawlers` | Once started: `brawlers_into`; despawns the entity of every sim id that left, spawns one entity per new brawler with `Brawler` and a default `BrawlerPose`; then `poses_into` and writes each pose into its entity's `BrawlerPose`. |
 | `OgBrawlerSystems::Stop` | `Last` | `stop_on_exit` | On any `AppExit` message, if the peer is opened or started: reads the counters, `stop()`, logs the stop line. |
 
 - **Order in one frame:** an app writes `LocalScriptedInputs` in `First` (or in `PreUpdate` before `Frame`), the peer
-  frames in `PreUpdate`, the entities and poses are current in `Update` after `Present`, and a stop requested in any
-  schedule of the frame happens in `Last`, before `ScheduleRunnerPlugin` checks `should_exit`. This is design D3's
-  schedule; Bevy's `FixedUpdate` is not used, because the tick driver owns the 60 Hz step.
+  frames in `PreUpdate`, the lent camera pose is written right after it (§8), the entities and poses are current in
+  `Update` after `Present`, and a stop requested in any schedule of the frame happens in `Last`, before
+  `ScheduleRunnerPlugin` checks `should_exit`. This is design D3's schedule; Bevy's `FixedUpdate` is not used, because
+  the tick driver owns the 60 Hz step.
 - **New sim ids** are spawned in the order `ogb_peer_brawlers` lists them; an id is never reused by the authority
   (og-brawler's roster), so a despawn followed by a spawn is always a new brawler.
 - **The entities are the plugin's:** `BrawlerEntities` maps sim id to entity. A host adds its own components to them
@@ -70,8 +99,9 @@ There are no guards: the one rule that matters, the frame-thread rule, is the co
 
 ## 5. The log lines
 
-The plugin logs at `Info` on target `bevy_og_brawler` (`LOG_TARGET`). The C++ side's lines arrive on `og_brawler::cpp`
-through og-brawler's sink, drained by each peer call (`OgbCrates-rationale.md` §5). The scenario's checks key on these:
+The plugin logs at `Info` (one line at `Warn`) on target `bevy_og_brawler` (`LOG_TARGET`). The C++ side's lines arrive
+on `og_brawler::cpp` through og-brawler's sink, drained by each peer call (`OgbCrates-rationale.md` §5). The scenario's
+checks key on these:
 
 | Line | When |
 |---|---|
@@ -81,6 +111,9 @@ through og-brawler's sink, drained by each peer call (`OgbCrates-rationale.md` �
 | `[OgBevy.Brawler] despawned sim_id=<N>` | `Present`, a brawler left |
 | `[OgBevy.Peer] stopped role=<Role> result=<ok/error> frames=… registered=… refusals=… joined=… left=… stalls=… skips=… hard_resyncs=…` | `Last`, on `AppExit` |
 | `[OgBevy.Error] <call> returned <error>` | §4 |
+| `[OgBevy.CameraLend] entered camera=<entity>` | `Lend`, the lend began (§8) |
+| `[OgBevy.CameraLend] left camera=<entity>` | `Lend`, the lend ended |
+| `[OgBevy.CameraLend] refused camera=<entity> reason=…` | `Lend`, a named camera without a perspective projection; `Warn`, once per named entity |
 
 ## 6. What version 0 leaves for later tasks
 
@@ -127,3 +160,115 @@ plugin, updated by hand every 10 ms on real loopback UDP:
   reaches the spawn point (3, 1.2, −3) within 0.05 m; 1.5 s of scripted input walking +x moves it more than 0.5 m in x
   and less than 0.05 m in z, with world equal to local; the entity stays the same one. On the authority the same sim id
   was spawned not local with no index, and after the client's exit it is despawned (one join, one leave, no brawler).
+
+**The camera lend** (`tests/camera_lend.rs`, task 24a). The host app is `MinimalPlugins`, `CameraLendPlugin`, one
+`Camera3d` with a perspective `Projection`, and two host systems in `Update` that use the camera as the only one. The
+host camera has a scale of (1.5, 0.5, 2), and near 0.25, far 750, aspect ratio 1.6 and a near clip plane at 0.25, none of
+them Bevy's defaults, so a lend that resets or writes any of them is seen. The two host systems are:
+`place_host_camera` (`single_mut()`, gated with `.run_if(camera_free)`, places a new pose each run and counts its runs)
+and `read_host_camera` (`single()`, ordered `.after(place_host_camera)`, not gated, records the pose it sees). Both
+return `Result`, so a failed `single()` panics through Bevy's default error handler. Five cases set `PeerStatus` by hand
+(its fields are public), so they need no network:
+- `the_lend_drives_the_host_camera_gates_its_placement_and_hands_back_the_last_pose`: three frames before the session,
+  the host places its camera; then five lent frames with a new `LentCameraPose` each: the placement count stays, the
+  reader sees each lent pose in its own frame (translation, rotation and fov), one `SessionEntered` carries the host's
+  last pose, the camera's scale, near, far, aspect ratio and near clip plane are still the host's in every lent frame,
+  and the app holds one `Camera3d`. The status goes `Stopped` while the requested pose changes again: one `SessionLeft`
+  carries the last **written** pose, not the newer request; the placement runs in that same frame and the next, the
+  reader sees the host's poses, and the five values are still the host's.
+- `the_fixed_test_pose_is_the_default_and_the_host_may_give_its_own`: the default is the fixed pose (looking at
+  (0, 1, 0) within 1e-6), the reader sees it, then a pose the host sets.
+- `the_lend_ends_when_the_host_takes_its_camera_back_or_the_camera_is_gone`: removing `HostCameraLend` writes
+  `SessionLeft` and the placement resumes; inserting it again writes a second `SessionEntered` with the host's pose;
+  despawning the camera (the host spawns a replacement) writes a second `SessionLeft` with the last pose.
+- `a_camera_without_a_perspective_projection_is_refused_and_left_alone`: an orthographic camera is never lent, its
+  transform and projection stay the host's.
+- `the_lend_writes_in_pre_update_after_frame_so_every_update_system_sees_it` (the schedule placement): a system in
+  `First` sets a new pose each frame, and a stand-in system in the `Frame` set starts the session at frame 3. A
+  `PreUpdate` probe `.after(Lend)` sees the current frame's pose from frame 3 on and `SessionEntered` exactly in frame 3;
+  a probe `.before(Lend)` sees the previous frame's; the reader in `Update` sees every lent pose in its own frame.
+
+Two cases add `OgBrawlerPlugin` (an authority on loopback UDP):
+- `an_authority_session_lends_the_host_camera_until_it_stops` runs a real session in the host app. The camera is lent in
+  the same update in which the session starts; for 20 more frames the placement does not run, and the reader then sees
+  the fixed pose; the five host values are kept. An `AppExit` stops the session in `Last`, and the next update writes
+  `SessionLeft` with the fixed pose and runs the placement again, the five values still the host's.
+- `the_lend_plugin_installs_once_beside_og_brawler_plugin_in_either_order`: apps with `OgBrawlerPlugin` alone, with
+  `CameraLendPlugin` added before it, and with `CameraLendPlugin` added after it build without a panic, have the same
+  number of `PreUpdate` systems (the lend system once), hold `CameraLendState`, and update and stop. `CameraLendPlugin`
+  alone has exactly one `PreUpdate` system more than an app without it, so the count sees the lend system.
+
+**Seen failing** (task 24a's notes; each mutant restored sha256-equal, then the clean suite, clippy and fmt pass):
+
+| Mutant | Fails |
+|---|---|
+| the lend spawns a second `Camera3d` when it begins | five cases: `single()` finds multiple entities, in a host system ("Multiple entities fit the query", four cases) or in the schedule case's probe |
+| `camera_free` always true (no gate) | five cases: the host's placement ran while lent and overwrote the lent pose |
+| `SessionLeft` carries the requested pose, not the last written | the first case |
+| `SessionEntered` carries the lent pose, not the host's | the first and third cases |
+| the fov not written | five cases |
+| the lend does not end when the session stops | the first, the schedule and the session cases |
+| `Lend` in `Update`, or in `PostUpdate` | six cases each, the schedule case among them |
+| `Lend` before `Frame` | the schedule case (`SessionEntered` in frame 4) and the session case (not lent in the start's update) |
+| `OgBrawlerPlugin` does not install the lend | the session and the plugin-order cases |
+| the transform replaced by translation and rotation (scale reset), or a scale written | the first and the session cases (scale (1, 1, 1) or (2, 2, 2)) |
+| the perspective replaced by `{ fov, ..default() }`, or near and far written | the first and the session cases (near, far, aspect, clip plane) |
+| the refusal check `unwrap`s a missing entity | the third case (a panic on the despawned camera) |
+| round 1's plugin wiring: `OgBrawlerPlugin` adds `CameraLendPlugin` unless already added | the plugin-order case: "plugin was already added in application" when `CameraLendPlugin` comes second |
+| `install` without its once-guard | the plugin-order case: 4 `PreUpdate` systems with the lend added first, 3 with `OgBrawlerPlugin` alone |
+
+## 8. The camera lend (task 24a)
+
+A host game may own exactly one camera, which many of its systems read as the only one (`Query::single`). So the plugin
+never spawns a camera. While a session runs, it drives the host's own camera entity, and gives it back when the session
+ends. This part is generic: Backlog task 24 wires it to one host, and task 48's camera director supplies the poses.
+
+| Item | Kind | What it is |
+|---|---|---|
+| `HostCameraLend { camera }` | resource, inserted by the host | names the camera entity to lend; removing it takes the camera back |
+| `LentCameraPose(LentPose)` | resource | the pose the lend writes every frame: `LentPose::fixed_test()` by default, or one the host sets; later task 48's director writes it |
+| `LentPose { translation, rotation, fov }` | value | the eye's translation and rotation in the camera's parent space; `fov` is **vertical**, in radians, as Bevy's `PerspectiveProjection::fov` |
+| `CameraLendState` | resource | `is_lent()`, `camera()`, and `last_pose()` while lent |
+| `camera_free`, `camera_lent` | run conditions over `CameraLendState` | a host gates its own camera systems with `.run_if(camera_free)` |
+| `SessionEntered { camera, host_pose }` | message | written in the frame of the first lent write; `host_pose` is the camera's pose just before it |
+| `SessionLeft { camera, final_pose }` | message | written in the first frame the camera is the host's again; `final_pose` is the last pose the lend wrote, so the host can resume its view from it |
+| `CameraLendPlugin` | plugin | adds the above and the `Lend` system once; `OgBrawlerPlugin` installs the same, so a host may add `CameraLendPlugin` before it, after it, or alone (with a `PeerStatus` of its own) |
+
+- **The fixed test pose:** the eye at (0, 8, 12) looking at (0, 1, 0) with Bevy's up axis, a vertical fov of π/4 (Bevy's
+  own default fov). It is a placeholder until task 48.
+- **When the camera is lent:** `PeerStatus::started()` is true, and `HostCameraLend` names an entity with a `Transform`
+  and a `Projection::Perspective`. The lend ends in the first `Lend` pass where any of these no longer holds: the session
+  stopped (the `AppExit` stop in `Last`, so `SessionLeft` comes in the next frame's `PreUpdate`, if the app runs one), the
+  host removed `HostCameraLend` or named another entity, the entity was despawned, or its projection changed.
+- **A named camera that is not perspective is refused:** it is not touched, and the plugin logs one warning per named
+  entity. The lend writes a fov, which only a perspective projection has.
+- **What it writes:** `Transform::translation` and `Transform::rotation` (the scale is left alone), and
+  `PerspectiveProjection::fov`. The aspect ratio, near and far planes stay the host's; Bevy sets the aspect ratio from the
+  viewport (`PerspectiveProjection::update`). The written transform is the entity's local one: for a camera with a parent
+  (a floating-origin rig, for example), the pose must be given in the parent's space. The tests pin that nothing else is
+  written (§7): the host camera's scale, near and far planes, aspect ratio and near clip plane stay its own.
+- **Installed once, in either order:** `CameraLendPlugin` and `OgBrawlerPlugin` both call one private install, which
+  inserts a private marker resource and returns at once if it is there. So the lend system is added once whichever plugin
+  comes first. `OgBrawlerPlugin` does not add `CameraLendPlugin` as a plugin: Bevy refuses a unique plugin added twice
+  ("plugin was already added in application", `bevy_app` 0.19.1 `plugin.rs`), which a host adding `CameraLendPlugin`
+  after `OgBrawlerPlugin` would then hit. Adding `CameraLendPlugin` itself twice is Bevy's error, as for any unique
+  plugin.
+- **It does not restore the host's pose** when the lend ends. `SessionEntered` carries the pose before the lend and
+  `SessionLeft` the last lent pose; the host's own camera systems run again from the frame of `SessionLeft` and place the
+  camera as they choose.
+- **Messages, not observer events:** Bevy 0.19 calls a buffered, reader-polled type a `Message` (`add_message`,
+  `MessageReader`); its `Event` is the observer-triggered kind. The Backlog's "events" are messages here, like `AppExit`.
+  Their names are the Backlog's, though they mark the lend's start and end, which the session's start and stop drive.
+
+**The schedule placement.** `OgBrawlerSystems::Lend` runs in `PreUpdate`, after `OgBrawlerSystems::Frame`:
+- **After `Frame`:** the pose follows the peer's frame (task 16 has the C ABI run the camera behaviour on the frame
+  thread, in or beside `ogb_peer_frame`), and the lend begins in the same frame as the session: `Frame` sets the status to
+  started, and `Lend` reads it in the same `PreUpdate`.
+- **In `PreUpdate`:** every system in `Update` and later sees the lent pose in the same frame, whatever its order against
+  the plugin's sets. That includes a host system ordered `.after` the host's own camera placement: the placement is gated
+  while lent, and the camera already holds the lent pose. The gate itself changes in `PreUpdate`, so the host's camera
+  system is skipped from the first lent frame and runs again in the frame of `SessionLeft`.
+- **The rendered view follows in the same frame:** Bevy propagates transforms in `PostUpdate`
+  (`TransformSystems::Propagate`), after the lend wrote the local transform.
+- A host system in `First` or in `PreUpdate` that must see the current frame's pose orders itself
+  `.after(OgBrawlerSystems::Lend)`.

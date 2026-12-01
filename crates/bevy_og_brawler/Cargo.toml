@@ -11,5 +11,5 @@ publish.workspace = true
 
 [dependencies]
 og-brawler.workspace = true
-bevy = { version = "=0.19.1", default-features = false, features = ["std"] }
+bevy = { version = "=0.19.1", default-features = false, features = ["std", "bevy_camera"] }
 log = "0.4.35"

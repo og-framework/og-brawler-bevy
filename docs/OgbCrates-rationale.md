@@ -11,6 +11,9 @@ headless stand-in (task 6) have their own documents, `BevyOgBrawler-rationale.md
 <!-- lint-external-ref: vcruntime.h -- a header of Visual Studio's MSVC toolset, not a file of this tree -->
 <!-- lint-external-ref: sal.h -- a header of Visual Studio's MSVC toolset, not a file of this tree -->
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
+<!-- lint-external-ref: LIBCLANG_PATH -- the environment variable clang-sys (bindgen's libclang loader) searches, set in tools/gen_bindings.ps1, a script the lint does not index -->
+<!-- lint-external-ref: --target=x86_64-pc-windows-msvc -- clang's target option with the MSVC x86-64 target triple, not a name of this tree -->
+<!-- lint-external-ref: debug_assert_eq! -- Rust std's macro, called in crates/og-brawler/src/peer.rs; std's macros are not declared in this tree -->
 
 ## 1. og-brawler-sys: the generated bindings
 

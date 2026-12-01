@@ -5,6 +5,8 @@ For `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/BrawlerBevyTraits.
 files in `cpp/capi/tests/`. The prohibitions are in `OgbCapi-guards.md`.
 
 <!-- lint-external-ref: stdint.h -- the C standard library header, not a file of this tree -->
+<!-- lint-external-ref: spawn_07 -- a placement name made at run time by the "spawn_%02u" snprintf in cpp/capi/OgbCapi.cpp, so no code spells it -->
+<!-- lint-external-ref: ogb_capi_tests -- a CMake target, the add_executable in cpp/CMakeLists.txt; the lint does not index CMake files -->
 
 ## 1. What version 0 is
 
@@ -49,24 +51,24 @@ Later phases extend version 0; they do not break it:
 | `ogb_abi_version()` | returns `OGB_ABI_VERSION` (0) | — |
 | `ogb_backend_token(out, capacity)` | `jolt:<16 hex digits>`, the token Unreal's build identity prints (`OgbBuild-rationale.md` §3); `snprintf`'s contract: returns the full length, writes at most `capacity - 1` characters and a NUL, `out` may be null when `capacity` is 0; computed once per process | — |
 | `ogb_set_log_sink(fn, ctx)` | process-wide, callable from any thread (§7) | — |
-| `ogb_peer_config_init(config, role)` | fills version 0's defaults (§5) | `INVALID_ARGUMENT` (null, a role that is neither `OGB_ROLE_AUTHORITY` nor `OGB_ROLE_CLIENT`) |
-| `ogb_peer_config_identity(config, out[32])` | the world identity `ogb_peer_create` would give og-net (§5) | the config checks below; `INVALID_ARGUMENT` for a null output |
-| `ogb_peer_create(config, &peer)` | validates the config, builds the peer; the calling thread becomes its frame thread; `*peer` is null on any refusal | `INVALID_ARGUMENT`, `BAD_SIZE`, `BAD_VERSION`, `NOT_IMPLEMENTED` (§5) |
-| `ogb_peer_open(peer)` | binds the socket; a client connects | `BAD_STATE` unless just created; `OPEN_FAILED` |
-| `ogb_peer_start_session(peer)` | starts the session; a client also queues its own brawler | `BAD_STATE` before open; `ALREADY_STARTED`; `NOT_READY` (client) |
-| `ogb_peer_frame(peer, dt)` | one frame (§6) | `INVALID_ARGUMENT` (dt negative or not finite); `BAD_STATE` unless opened or started |
-| `ogb_peer_stop(peer)` | closes the link and stops the session | `BAD_STATE` unless opened or started |
-| `ogb_peer_destroy(peer)` | stops the peer if it runs, then frees it | `INVALID_ARGUMENT`, `WRONG_THREAD` (the peer is then not freed) |
+| `ogb_peer_config_init(config, role)` | fills version 0's defaults (§5) | `OGB_INVALID_ARGUMENT` (null, a role that is neither `OGB_ROLE_AUTHORITY` nor `OGB_ROLE_CLIENT`) |
+| `ogb_peer_config_identity(config, out[32])` | the world identity `ogb_peer_create` would give og-net (§5) | the config checks below; `OGB_INVALID_ARGUMENT` for a null output |
+| `ogb_peer_create(config, &peer)` | validates the config, builds the peer; the calling thread becomes its frame thread; `*peer` is null on any refusal | `OGB_INVALID_ARGUMENT`, `OGB_BAD_SIZE`, `OGB_BAD_VERSION`, `OGB_NOT_IMPLEMENTED` (§5) |
+| `ogb_peer_open(peer)` | binds the socket; a client connects | `OGB_BAD_STATE` unless just created; `OGB_OPEN_FAILED` |
+| `ogb_peer_start_session(peer)` | starts the session; a client also queues its own brawler | `OGB_BAD_STATE` before open; `OGB_ALREADY_STARTED`; `OGB_NOT_READY` (client) |
+| `ogb_peer_frame(peer, dt)` | one frame (§6) | `OGB_INVALID_ARGUMENT` (dt negative or not finite); `OGB_BAD_STATE` unless opened or started |
+| `ogb_peer_stop(peer)` | closes the link and stops the session | `OGB_BAD_STATE` unless opened or started |
+| `ogb_peer_destroy(peer)` | stops the peer if it runs, then frees it | `OGB_INVALID_ARGUMENT`, `OGB_WRONG_THREAD` (the peer is then not freed) |
 | `ogb_peer_info_get(peer, info)` | role, phase, link state and disconnect reason, the bound port, the own sim id (0 until known) | prefix checks |
 | `ogb_peer_counters(peer, counters)` | frames, registered brawlers, registration refusals, connections joined and left (authority), the prediction and authority ticks and the clock's stalls, skips and hard resyncs (from the display snapshot, once started) | prefix checks |
-| `ogb_peer_brawlers(peer, out, element_size, capacity, &count)` | the registered brawlers `{sim_id, local_index, is_local}`; `count` is the total, at most `capacity` are written; `local_index` is 0 for the client's own brawler and `OGB_NO_LOCAL_INDEX` otherwise | `INVALID_ARGUMENT` (null `count`, null `out` with a capacity); `BAD_SIZE` (`element_size` is not `sizeof(ogb_brawler)`, §1) |
-| `ogb_peer_poses(peer, out, element_size, capacity, &count)` | the presenter's poses `{sim_id, flags, local f32[3], rotation f32[4] (x, y, z, w), world f64[3]}`; `OGB_POSE_APPLIED` once the presenter wrote it, `OGB_POSE_HAS_ROTATION` when it carries one (identity otherwise); `world = anchor + local` | as `ogb_peer_brawlers`; `BAD_SIZE` unless `element_size` is `sizeof(ogb_pose)` |
-| `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres; 0 in version 0 (design §14.1; task 13 moves it) | `INVALID_ARGUMENT` |
-| `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of the client's own brawler, posted to its mailbox for the next steps | `INVALID_ARGUMENT` (index not 0, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `WRONG_ROLE` on the authority, `BAD_STATE` unless opened or started, `NOT_READY` |
-| `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `NOT_IMPLEMENTED` |
+| `ogb_peer_brawlers(peer, out, element_size, capacity, &count)` | the registered brawlers `{sim_id, local_index, is_local}`; `count` is the total, at most `capacity` are written; `local_index` is 0 for the client's own brawler and `OGB_NO_LOCAL_INDEX` otherwise | `OGB_INVALID_ARGUMENT` (null `count`, null `out` with a capacity); `OGB_BAD_SIZE` (`element_size` is not `sizeof(ogb_brawler)`, §1) |
+| `ogb_peer_poses(peer, out, element_size, capacity, &count)` | the presenter's poses `{sim_id, flags, local f32[3], rotation f32[4] (x, y, z, w), world f64[3]}`; `OGB_POSE_APPLIED` once the presenter wrote it, `OGB_POSE_HAS_ROTATION` when it carries one (identity otherwise); `world = anchor + local` | as `ogb_peer_brawlers`; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose)` |
+| `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres; 0 in version 0 (design §14.1; task 13 moves it) | `OGB_INVALID_ARGUMENT` |
+| `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of the client's own brawler, posted to its mailbox for the next steps | `OGB_INVALID_ARGUMENT` (index not 0, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` |
+| `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `OGB_NOT_IMPLEMENTED` |
 
-Every peer function checks, in this order: the handle (`INVALID_ARGUMENT` for null), the thread (`WRONG_THREAD`, G-03),
-its pointers, a struct prefix or an element size (`BAD_SIZE`, `BAD_VERSION`), its values, the role (`WRONG_ROLE`), the
+Every peer function checks, in this order: the handle (`OGB_INVALID_ARGUMENT` for null), the thread (`OGB_WRONG_THREAD`, G-03),
+its pointers, a struct prefix or an element size (`OGB_BAD_SIZE`, `OGB_BAD_VERSION`), its values, the role (`OGB_WRONG_ROLE`), the
 phase. A list's output array may be null when its capacity is 0, which asks for the count alone; its element size is
 checked all the same.
 

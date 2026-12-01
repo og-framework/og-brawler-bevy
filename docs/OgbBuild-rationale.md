@@ -10,6 +10,17 @@ For `cpp/CMakeLists.txt`, `cpp/cmake/OgbSourceMap.cmake`, `cpp/source_map.txt`, 
 <!-- lint-external-ref: refusesBackendLogin -- a function in og-brawler-unreal's OGBuildIdentityUImpl.h, outside this tree -->
 <!-- lint-external-ref: Jolt/Core/Core.h -- Jolt's own header under extern/og-simulation-jolt/ThirdParty, which the lint does not index -->
 <!-- lint-external-ref: IRunCapture -- a hook in Unreal Engine's regenerated Catch2 copy, which this repository does not use -->
+<!-- lint-external-ref: -DOGB_BUILD_TESTS=ON -- a CMake command-line definition of OGB_BUILD_TESTS, the option() in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: EXCLUDE_FROM_ALL -- a keyword of CMake's add_subdirectory, used in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: OGNET_CATCH2_DIR -- og-net's CMake cache variable, set in extern/og-net/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: OG_SIMULATION_TESTS_DIR -- og-sim-host's CMake cache variable, set in extern/og-sim-session/og-sim-host/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: add_compile_options(/fp:precise) -- a call of CMake's add_compile_options command in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: JPH_DEBUG -- Jolt's preprocessor macro, defined in Jolt/Core/Core.h under extern/og-simulation-jolt/ThirdParty, which the lint does not index -->
+<!-- lint-external-ref: CMAKE_ARCHIVE_OUTPUT_DIRECTORY -- CMake's built-in variable, set in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: -DOGB_SOURCE_ROOT=… -- a CMake command-line definition of OGB_SOURCE_ROOT, the environment variable that cpp/cmake/OgbSourceMap.cmake reads and refuses as a cache variable; the lint does not index CMake files -->
+<!-- lint-external-ref: OGB_CONFIGURED_SOURCE_ROOT -- an internal CMake cache variable, set in cpp/cmake/OgbSourceMap.cmake; the lint does not index CMake files -->
+<!-- lint-external-ref: ogb_capi_tests -- a CMake target, the add_executable in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: OGB_CATCH2_DIR -- a CMake cache variable, set in cpp/CMakeLists.txt; the lint does not index CMake files -->
 
 ## 1. Two ways in
 
