@@ -97,17 +97,22 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 | Item | What | Errors |
 |---|---|---|
 | `PeerConfig::authority()`, `PeerConfig::client(server)` | `ogb_peer_config_init`'s version 0 defaults for the role (`OgbCapi-rationale.md` §5); a client's server address | `AbiMismatch` |
-| `bind(addr)`, `bind_port(port)`, `server(addr)`, `build_identity_seed(seed)`, `floor(center, half_extents)`, `spawn_points(points)`, `kill_plane(height)` | builder calls by value, each `#[must_use]`; `kill_plane(None)` keeps og-brawler's plane | none here: `Peer::create` and `identity` validate |
+| `bind(addr)`, `bind_port(port)`, `server(addr)`, `build_identity_seed(seed)`, `floor(center, half_extents)`, `spawn_points(points)`, `kill_plane(height)`, `max_players(n)`, `max_local_players_per_connection(n)` | builder calls by value, each `#[must_use]`; `kill_plane(None)` keeps og-brawler's plane; the two co-op limits (task 55) are the ABI's `max_players` (1–8) and `max_local_players_per_connection` (1–4), outside the world identity | none here: `Peer::create` and `identity` validate |
 | `role()`, `bind_address()`, `server_address()`, `as_raw()` | read the config | — |
 | `PeerConfig::identity()` | `ogb_peer_config_identity`: the 32 bytes og-net's handshake compares | the config's refusals (`InvalidArgument`, …) |
-| `Peer::create(&config)` | `ogb_peer_create`; the calling thread becomes the frame thread | `AbiMismatch`, `InvalidArgument`, `BadSize`, `BadVersion`, `NotImplemented` |
+| `Peer::create(&config)` | `ogb_peer_create`; the calling thread becomes the frame thread | `AbiMismatch`, `InvalidArgument`, `BadSize`, `BadVersion` |
 | `open`, `start_session`, `frame(Duration)`, `stop` | the lifecycle (`OgbCapi-rationale.md` §4) | `BadState`, `OpenFailed`, `AlreadyStarted`, `NotReady` (a client before the server's roster names it) |
 | `info()` | `PeerInfo {role, phase, link_state, disconnect_reason, bound_port, own_sim_id}` | — in practice |
 | `counters()` | `Counters`, `ogb_counters`' fields | — in practice |
 | `brawlers()`, `brawlers_into(&mut Vec)` | `Brawler {sim_id, local_index: Option<u8>, is_local}` | — in practice |
 | `poses()`, `poses_into(&mut Vec)` | `Pose {sim_id, applied, has_rotation, local f32[3], rotation (x, y, z, w), world f64[3]}` | — in practice |
 | `anchor()` | the anchor, f64 metres (0 in version 0) | — in practice |
-| `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps | `WrongRole` (authority), `InvalidArgument` (index not 0, a float not finite), `BadState`, `NotReady` |
+| `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps; an index of 1 to 3 that is not live is dropped and counted (`OgbCapi-rationale.md` §3) | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
+| `local_player_join()`, `local_player_leave()` | `ogb_peer_local_player_join` and `_leave`: the index asked for (`OgbCapi-rationale.md` §11) | `WrongRole`, `BadState`, `NotConnected`, `LocalPlayerLimit` (join), `NoLocalPlayer` (leave) |
+| `local_player_request(LocalPlayerOp, local_index)` | `ogb_peer_local_player_request`, the explicit form | `WrongRole`, `InvalidArgument` (index 4 or more), `BadState`, `NotConnected` |
+| `local_players()` | `Vec<LocalPlayer>`, one per index 0 to 3: `LocalPlayer {local_index, state: LocalPlayerState, sim_id: Option<u32>, last_refusal: Option<LocalPlayerRefusal>, refusal_serial}` | `WrongRole` |
+| `local_player_notice()` | `Option<String>`, the notice to draw now | `WrongRole` |
+| `Peer::local_coop_key_names()` | `LocalCoopKeyNames {add, remove}`, og-brawler's key names as `&'static str` | `AbiMismatch` |
 | `role()` | the role the peer was created with | — |
 | `abi_version()`, `backend_token()` | task 2's, unchanged | — |
 | `install_log_sink()`, `drain_log()`, `log_lines_dropped()`, `LOG_TARGET`, `LOG_CHANNEL_CAPACITY` | the log sink (§5) | `AbiMismatch` |
@@ -119,7 +124,10 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 - `Peer` is `!Send + !Sync` (`assert_not_impl_any!(Peer: Send, Sync)`), so `OGB_WRONG_THREAD` cannot be reached from safe
   code (§6). `Peer` is not `Clone` either (`assert_not_impl_any!(Peer: Clone)`): a clone would destroy the handle twice.
 - `Brawler::local_index` is `None` for `OGB_NO_LOCAL_INDEX`, and `PeerInfo::own_sim_id` is `None` for 0, which the ABI uses
-  for "not known yet".
+  for "not known yet". `LocalPlayer::sim_id` is `None` for 0, and `LocalPlayer::last_refusal` is `None` for
+  `OGB_REFUSAL_NONE`.
+- `LocalPlayerOp` has two variants, so the C refusal of another op byte cannot be reached. `LocalPlayerState` and
+  `LocalPlayerRefusal` keep a value this crate does not name in `Other(u32)`, as `Phase` does.
 
 **Lists.** `brawlers_into` and `poses_into` first ask for up to `OGB_MAX_BRAWLERS` (8, the session's cap) elements. When the
 returned total is larger, they grow the buffer to it and ask again. They pass `size_of` of the bindgen struct as
@@ -129,9 +137,17 @@ A session never holds more than 8 brawlers, so no real list takes the growth pat
 `read_list` with a fake C function that reports 12 elements: it asks with capacity 8, then 12, and returns all 12 in
 order. **Seen failing (rework 1):** with the growth removed (the list truncated to the first capacity), the test failed.
 
-**Room for task 54.** `set_scripted_input` already takes a `local_index` (0 in version 0), and `Brawler::local_index` is
-an `Option<u8>` for up to four local players. The local-player functions are reserved in the header and have no Rust
-wrapper yet; task 54 adds them to `Peer`.
+**Local players (task 54).** `set_scripted_input` takes indices 0 to 3, and `Brawler::local_index` is the roster's index
+of a local brawler. The six local-player functions are methods of `Peer`, except `local_coop_key_names`, which is
+process-wide in C and an associated function here; it calls `ready()` first, as `Peer::create` does.
+- `local_players` passes an 8-element array, the header's `out[8]`, and keeps the `count` the ABI reports (4).
+- `local_player_notice` asks for the length with a null buffer and capacity 0, then reads the text into a buffer one byte
+  longer. The notice expires on the C side's clock (`kLocalPlayerLimitNoticeSeconds`), so it can expire between the two
+  calls; a second length of 0 is then `None`, not `Some("")` (task 54's review, O2; fixed in task 55, `read_notice`).
+  A notice that changes to a longer one between the calls is cut to the first length, by the ABI's `snprintf` contract.
+- `local_coop_key_names` reads each C string with `CStr::from_ptr`. The ABI's pointers live as long as the process
+  (`OgbCapi-rationale.md` §11), which makes the `&'static str` sound; a null pointer or a name that is not UTF-8 is
+  `InvalidArgument`.
 
 **Errors.** `Error` has one variant per C status other than `OGB_OK`, named after it (`OGB_WRONG_ROLE` is
 `Error::WrongRole`), plus `Unknown(code)` for a code this crate does not name (a later library's) and `AbiMismatch`.
@@ -234,6 +250,11 @@ destroyed twice: `Peer` is neither `Clone` nor `Copy`, and only `Drop` destroys.
 - each builder call reaches the world identity or not: seed, floor, spawn points and kill plane change it; the bind port
   and `kill_plane(None)` do not; nine spawn points are `InvalidArgument`. A client's default identity equals the
   authority's.
+- **`the_local_coop_key_names_are_og_brawlers`:** `Tab` and `End`.
+- **`the_coop_limits_reach_the_config_stay_out_of_the_identity_and_are_checked_at_create`** (task 55): the defaults are 8
+  and 4; the two builders write their own fields and leave the identity unchanged; `Peer::create` accepts 3 and 1 and
+  refuses 0 and 9 players, and 0 and 5 per connection, with `InvalidArgument`. **Seen failing:** the per-connection
+  builder writing `max_players`.
 
 The unit tests in `src/` (no peer, so no C++ line competes; the two log-sink tests run one at a time behind a mutex, with
 their own capturing logger):
@@ -245,9 +266,11 @@ their own capturing logger):
   drain, which poisons the receiver; the next frame drain forwards the next line.
 - **`a_list_longer_than_its_first_capacity_grows_and_is_read_again`** and **`a_list_refusal_is_its_error`** (`read_list`,
   §4).
+- **`a_notice_that_expires_between_its_two_calls_is_none`** (task 55, `read_notice`): a fake that reports 5 and then 0
+  gives `None`; 0 at once gives `None`; 5 and 5 give the text. **Seen failing:** without the second check, `Some("")`.
 
 `tests/session.rs`, over UDP on 127.0.0.1 with ephemeral ports. A test logger installed with `log::set_logger` keeps every
-record. **The four tests run one at a time** (each holds one static mutex for its whole body), and every peer is dropped,
+record. **The six tests run one at a time** (each holds one static mutex for its whole body), and every peer is dropped,
 so drained, before its test ends. The authority test then clears the capture before its peer exists, so every line it
 checks is its own peer's (rework 1; before, the other tests ran in parallel and logged the same tags):
 - **`an_authority_starts_frames_two_seconds_and_stops_and_its_lines_arrive_through_log`:** create, open (a bound port),
@@ -267,6 +290,14 @@ checks is its own peer's (rework 1; before, the other tests ran in parallel and 
   point. After 1.5 s of scripted input walking +x, the pose has moved more than 0.5 m in x and less than 0.05 m in z, with
   `world` equal to `local` (anchor 0). The authority saw the brawler, not local and with no local index; one connection
   joined and, after the client's drop, one left, and no brawler remains.
+- **`the_local_player_calls_refuse_by_role_and_by_phase`:** on the authority the five peer methods are `WrongRole`. A
+  created client's join is `BadState` and a request for index 4 `InvalidArgument`; its four local players are absent with
+  no sim id and no refusal, and it has no notice. Opened but not connected, its join is `NotConnected`.
+- **`a_client_adds_and_removes_local_players_through_rust`:** a client joins index 1 (`local_player_join` returns 1) and
+  asks for index 2 (`local_player_request`). Both go live, and `brawlers()` lists three local brawlers with indices 0, 1
+  and 2. Input for index 2 is posted; input for index 3 is dropped and counted (`local_inputs_dropped` 1).
+  `local_player_leave` returns 2, a request leaves index 1, both go absent and one local brawler is left. Four requests, no
+  refusal, no notice. The authority's fewest free seats were 5.
 
 ## 9. standin
 

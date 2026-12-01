@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use og_brawler::{
-    Error, LOG_TARGET, LinkState, Peer, PeerConfig, Phase, Role, ScriptedInput, drain_log,
-    log_lines_dropped,
+    Error, LOG_TARGET, LinkState, LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, Phase, Role,
+    ScriptedInput, drain_log, log_lines_dropped,
 };
 
 struct Captured {
@@ -293,4 +293,143 @@ fn a_client_joins_an_authority_and_drives_its_brawler() {
             .any(|b| b.sim_id == own && !b.is_local && b.local_index.is_none())
     );
     assert!(remaining.is_empty(), "{remaining:?}");
+}
+
+#[test]
+fn the_local_player_calls_refuse_by_role_and_by_phase() {
+    let _serial = serial();
+    let mut authority = Peer::create(&authority_config(15)).unwrap();
+    assert_eq!(authority.local_player_join(), Err(Error::WrongRole));
+    assert_eq!(authority.local_player_leave(), Err(Error::WrongRole));
+    assert_eq!(
+        authority.local_player_request(LocalPlayerOp::Join, 1),
+        Err(Error::WrongRole)
+    );
+    assert_eq!(authority.local_players(), Err(Error::WrongRole));
+    assert_eq!(authority.local_player_notice(), Err(Error::WrongRole));
+
+    let server = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1);
+    let mut client = Peer::create(&PeerConfig::client(server).unwrap()).unwrap();
+    assert_eq!(client.local_player_join(), Err(Error::BadState));
+    assert_eq!(
+        client.local_player_request(LocalPlayerOp::Leave, 4),
+        Err(Error::InvalidArgument)
+    );
+    let players = client.local_players().unwrap();
+    assert_eq!(players.len(), 4);
+    for (index, player) in (0u8..).zip(&players) {
+        assert_eq!(player.local_index, index);
+        assert_eq!(player.state, LocalPlayerState::Absent);
+        assert_eq!(player.sim_id, None);
+        assert_eq!(player.last_refusal, None);
+    }
+    assert_eq!(client.local_player_notice(), Ok(None));
+    client.open().unwrap();
+    assert_eq!(client.local_player_join(), Err(Error::NotConnected));
+}
+
+fn frame_until(peer: &mut Peer, what: &str, mut done: impl FnMut(&Peer) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done(peer) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        frame_for(peer, FRAME);
+    }
+}
+
+fn state_of(peer: &Peer, index: usize) -> LocalPlayerState {
+    peer.local_players().unwrap()[index].state
+}
+
+#[test]
+fn a_client_adds_and_removes_local_players_through_rust() {
+    let _serial = serial();
+    let (port_tx, port_rx) = mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    let authority_done = Arc::clone(&done);
+    let authority = thread::spawn(move || {
+        let mut peer = Peer::create(&authority_config(16).spawn_points(&[SPAWN])).unwrap();
+        peer.open().unwrap();
+        peer.start_session().unwrap();
+        port_tx.send(peer.info().unwrap().bound_port).unwrap();
+        let mut fewest_free = u32::MAX;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !authority_done.load(Ordering::Acquire) && Instant::now() < deadline {
+            frame_for(&mut peer, FRAME);
+            fewest_free = fewest_free.min(peer.counters().unwrap().seats_free);
+        }
+        fewest_free
+    });
+
+    let port = port_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let config = PeerConfig::client(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+        .unwrap()
+        .build_identity_seed([16; 32])
+        .spawn_points(&[SPAWN]);
+    let mut client = Peer::create(&config).unwrap();
+    client.open().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        frame_for(&mut client, FRAME);
+        match client.start_session() {
+            Ok(()) => break,
+            Err(Error::NotReady) => assert!(Instant::now() < deadline, "never ready"),
+            Err(other) => panic!("start_session: {other}"),
+        }
+    }
+
+    assert_eq!(client.local_player_join(), Ok(1));
+    client.local_player_request(LocalPlayerOp::Join, 2).unwrap();
+    frame_until(&mut client, "players 1 and 2 live", |peer| {
+        state_of(peer, 1) == LocalPlayerState::Live && state_of(peer, 2) == LocalPlayerState::Live
+    });
+    frame_until(&mut client, "three local brawlers", |peer| {
+        peer.brawlers()
+            .unwrap()
+            .iter()
+            .filter(|b| b.is_local)
+            .count()
+            == 3
+    });
+    let mut indices: Vec<Option<u8>> = client
+        .brawlers()
+        .unwrap()
+        .iter()
+        .filter(|b| b.is_local)
+        .map(|b| b.local_index)
+        .collect();
+    indices.sort();
+    assert_eq!(indices, [Some(0), Some(1), Some(2)]);
+    client
+        .set_scripted_input(2, &ScriptedInput::default())
+        .unwrap();
+    client
+        .set_scripted_input(3, &ScriptedInput::default())
+        .unwrap();
+    assert_eq!(client.counters().unwrap().local_inputs_dropped, 1);
+
+    assert_eq!(client.local_player_leave(), Ok(2));
+    client
+        .local_player_request(LocalPlayerOp::Leave, 1)
+        .unwrap();
+    frame_until(&mut client, "players 1 and 2 absent", |peer| {
+        state_of(peer, 1) == LocalPlayerState::Absent
+            && state_of(peer, 2) == LocalPlayerState::Absent
+    });
+    frame_until(&mut client, "one local brawler", |peer| {
+        peer.brawlers()
+            .unwrap()
+            .iter()
+            .filter(|b| b.is_local)
+            .count()
+            == 1
+    });
+    let counters = client.counters().unwrap();
+    assert_eq!(counters.local_player_requests, 4);
+    assert_eq!(counters.local_player_refusals, 0);
+    assert_eq!(client.local_player_notice(), Ok(None));
+
+    drop(client);
+    done.store(true, Ordering::Release);
+    let fewest_free = authority.join().unwrap();
+    assert_eq!(fewest_free, 5);
 }

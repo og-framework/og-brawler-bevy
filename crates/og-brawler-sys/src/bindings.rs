@@ -65,6 +65,12 @@ pub struct ogb_counters {
     pub clock_skips: u32,
     pub clock_hard_resyncs: u32,
     pub reserved0: u32,
+    pub local_player_requests: u32,
+    pub local_player_refusals: u32,
+    pub local_player_refusals_dropped: u32,
+    pub local_inputs_dropped: u32,
+    pub seats_free: u32,
+    pub reserved1: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -187,6 +193,20 @@ pub const OGB_DISCONNECT_CONNECT_FAILED: u32 = 7;
 pub const OGB_DISCONNECT_SERVER_KEY_MISMATCH: u32 = 8;
 pub const OGB_POSE_APPLIED: u32 = 1;
 pub const OGB_POSE_HAS_ROTATION: u32 = 2;
+pub const OGB_LOCAL_PLAYER_ABSENT: u32 = 0;
+pub const OGB_LOCAL_PLAYER_REQUESTED: u32 = 1;
+pub const OGB_LOCAL_PLAYER_LIVE: u32 = 2;
+pub const OGB_LOCAL_PLAYER_LEAVING: u32 = 3;
+pub const OGB_LOCAL_PLAYER_JOIN: u32 = 1;
+pub const OGB_LOCAL_PLAYER_LEAVE: u32 = 2;
+pub const OGB_REFUSAL_NONE: u32 = 0;
+pub const OGB_REFUSAL_NOT_SUPPORTED: u32 = 1;
+pub const OGB_REFUSAL_INDEX_OUT_OF_RANGE: u32 = 2;
+pub const OGB_REFUSAL_ALREADY_SEATED: u32 = 3;
+pub const OGB_REFUSAL_NOT_SEATED: u32 = 4;
+pub const OGB_REFUSAL_SESSION_FULL: u32 = 5;
+pub const OGB_REFUSAL_PRIMARY_STAYS: u32 = 6;
+pub const OGB_REFUSAL_SPAWN_FAILED: u32 = 8;
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
@@ -252,7 +272,7 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 56usize];
+    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 80usize];
     ["Alignment of ogb_counters"][::core::mem::align_of::<ogb_counters>() - 8usize];
     ["Offset of field: ogb_counters::struct_size"]
         [::core::mem::offset_of!(ogb_counters, struct_size) - 0usize];
@@ -280,6 +300,18 @@ const _: () = {
         [::core::mem::offset_of!(ogb_counters, clock_hard_resyncs) - 48usize];
     ["Offset of field: ogb_counters::reserved0"]
         [::core::mem::offset_of!(ogb_counters, reserved0) - 52usize];
+    ["Offset of field: ogb_counters::local_player_requests"]
+        [::core::mem::offset_of!(ogb_counters, local_player_requests) - 56usize];
+    ["Offset of field: ogb_counters::local_player_refusals"]
+        [::core::mem::offset_of!(ogb_counters, local_player_refusals) - 60usize];
+    ["Offset of field: ogb_counters::local_player_refusals_dropped"]
+        [::core::mem::offset_of!(ogb_counters, local_player_refusals_dropped) - 64usize];
+    ["Offset of field: ogb_counters::local_inputs_dropped"]
+        [::core::mem::offset_of!(ogb_counters, local_inputs_dropped) - 68usize];
+    ["Offset of field: ogb_counters::seats_free"]
+        [::core::mem::offset_of!(ogb_counters, seats_free) - 72usize];
+    ["Offset of field: ogb_counters::reserved1"]
+        [::core::mem::offset_of!(ogb_counters, reserved1) - 76usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {

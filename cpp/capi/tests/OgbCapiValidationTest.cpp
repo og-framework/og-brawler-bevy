@@ -3,10 +3,13 @@
 
 #include <catch_amalgamated.hpp>
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -20,6 +23,8 @@ extern "C" int ogbHeaderCompilesAsC(void);
 static_assert(offsetof(ogb_pose, world) == 40u, "ogb_pose::world starts at byte 40 in C++, as in C");
 static_assert(offsetof(ogb_counters, frames) == 8u, "ogb_counters::frames starts at byte 8 in C++, as in C");
 static_assert(offsetof(ogb_peer_config, spawn_points) == 84u, "ogb_peer_config::spawn_points starts at byte 84 in C++, as in C");
+static_assert(offsetof(ogb_counters, local_player_requests) == 56u,
+	"ogb_counters' local-player counters start at byte 56, where the B1 gate's 56-byte struct ended");
 
 namespace
 {
@@ -98,6 +103,9 @@ TEST_CASE("OgbCapi.ConfigValidationRefusesEveryBadField", "[ogb]")
 	CHECK(config.bind_port == 7777u);
 	CHECK(config.floor_half_extents[0] == 15.f);
 	CHECK(config.floor_center[1] == -0.5f);
+	CHECK(config.max_players == OGB_MAX_BRAWLERS);
+	CHECK(config.max_local_players_per_connection == OGB_MAX_LOCAL_PLAYERS);
+	CHECK(config.seat_primary_on_connect == 1u);
 
 	std::uint8_t identity[32] = {};
 	CHECK((ogb_peer_config_identity(nullptr, identity)) == OGB_INVALID_ARGUMENT);
@@ -124,12 +132,15 @@ TEST_CASE("OgbCapi.ConfigValidationRefusesEveryBadField", "[ogb]")
 	CHECK(refused([](ogb_peer_config& c) { c.has_kill_plane = 1u; c.kill_plane_height = kNaN; }) == OGB_INVALID_ARGUMENT);
 	CHECK(refused([](ogb_peer_config& c) { c.has_kill_plane = 0u; c.kill_plane_height = kNaN; }) == OGB_OK);
 	CHECK(refused([](ogb_peer_config& c) { c.reserved0 = 1u; }) == OGB_INVALID_ARGUMENT);
-	CHECK(refused([](ogb_peer_config& c) { c.max_players = OGB_MAX_BRAWLERS; }) == OGB_OK);
-	CHECK(refused([](ogb_peer_config& c) { c.max_players = 5u; }) == OGB_NOT_IMPLEMENTED);
-	CHECK(refused([](ogb_peer_config& c) { c.max_local_players_per_connection = OGB_MAX_LOCAL_PLAYERS; }) == OGB_OK);
-	CHECK(refused([](ogb_peer_config& c) { c.max_local_players_per_connection = 2u; }) == OGB_NOT_IMPLEMENTED);
-	CHECK(refused([](ogb_peer_config& c) { c.seat_primary_on_connect = 1u; }) == OGB_OK);
-	CHECK(refused([](ogb_peer_config& c) { c.seat_primary_on_connect = 2u; }) == OGB_NOT_IMPLEMENTED);
+	CHECK(refused([](ogb_peer_config& c) { c.max_players = 1u; }) == OGB_OK);
+	CHECK(refused([](ogb_peer_config& c) { c.max_players = 5u; }) == OGB_OK);
+	CHECK(refused([](ogb_peer_config& c) { c.max_players = 0u; }) == OGB_INVALID_ARGUMENT);
+	CHECK(refused([](ogb_peer_config& c) { c.max_players = OGB_MAX_BRAWLERS + 1u; }) == OGB_INVALID_ARGUMENT);
+	CHECK(refused([](ogb_peer_config& c) { c.max_local_players_per_connection = 1u; }) == OGB_OK);
+	CHECK(refused([](ogb_peer_config& c) { c.max_local_players_per_connection = 0u; }) == OGB_INVALID_ARGUMENT);
+	CHECK(refused([](ogb_peer_config& c) { c.max_local_players_per_connection = OGB_MAX_LOCAL_PLAYERS + 1u; }) == OGB_INVALID_ARGUMENT);
+	CHECK(refused([](ogb_peer_config& c) { c.seat_primary_on_connect = 0u; }) == OGB_OK);
+	CHECK(refused([](ogb_peer_config& c) { c.seat_primary_on_connect = 2u; }) == OGB_INVALID_ARGUMENT);
 
 	ogb_peer_config client = clientConfig(0u);
 	CHECK(identityOf(client) == OGB_INVALID_ARGUMENT);
@@ -173,6 +184,12 @@ TEST_CASE("OgbCapi.TheWorldIdentityTakesTheSeedTheFloorTheSpawnPointsAndTheKillP
 	ogb_peer_config unusedRow = base;
 	unusedRow.spawn_points[5][1] = 9.f;
 	CHECK(identity(unusedRow) == baseIdentity);
+
+	ogb_peer_config otherSeats = base;
+	otherSeats.max_players = 2u;
+	otherSeats.max_local_players_per_connection = 1u;
+	otherSeats.seat_primary_on_connect = 0u;
+	CHECK(identity(otherSeats) == baseIdentity);
 }
 
 TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
@@ -223,6 +240,8 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_peer_counters(peer, &countersBadVersion)) == OGB_BAD_VERSION);
 	CHECK((ogb_peer_counters(peer, &counters)) == OGB_OK);
 	CHECK(counters.frames == 0u);
+	CHECK(counters.struct_size == sizeof(ogb_counters));
+	CHECK(counters.seats_free == 0u);
 
 	std::uint32_t count = 99u;
 	ogb_brawler brawler{};
@@ -251,7 +270,7 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	const ogb_scripted_input inputBadVersion = badVersion<ogb_scripted_input>();
 	CHECK((ogb_peer_set_scripted_input(peer, 0u, &inputBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_peer_set_scripted_input(peer, 0u, &inputBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_peer_set_scripted_input(peer, 1u, &input)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_scripted_input(peer, OGB_MAX_LOCAL_PLAYERS, &input)) == OGB_INVALID_ARGUMENT);
 	ogb_scripted_input inputNaN = input;
 	inputNaN.move_stick[1] = kNaN;
 	CHECK((ogb_peer_set_scripted_input(peer, 0u, &inputNaN)) == OGB_INVALID_ARGUMENT);
@@ -259,6 +278,7 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	inputBool.attack_right = 2u;
 	CHECK((ogb_peer_set_scripted_input(peer, 0u, &inputBool)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_set_scripted_input(peer, 0u, &input)) == OGB_WRONG_ROLE);
+	CHECK((ogb_peer_set_scripted_input(peer, OGB_MAX_LOCAL_PLAYERS - 1u, &input)) == OGB_WRONG_ROLE);
 
 	const ogb_controls controls = prefixed<ogb_controls>();
 	const ogb_controls controlsBadSize = badSize<ogb_controls>();
@@ -267,7 +287,7 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_peer_set_controls(peer, 0u, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_set_controls(peer, 0u, &controlsBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_peer_set_controls(peer, 0u, &controlsBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_peer_set_controls(peer, 2u, &controls)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_controls(peer, OGB_MAX_LOCAL_PLAYERS, &controls)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_set_controls(peer, 0u, &controls)) == OGB_WRONG_ROLE);
 
 	ogb_present present = prefixed<ogb_present>();
@@ -318,11 +338,14 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	char notice[16] = {};
 	std::uint32_t length = 0u;
 	CHECK((ogb_peer_local_player_join(nullptr, &localIndex)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_join(peer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_player_join(peer, &localIndex)) == OGB_WRONG_ROLE);
 	CHECK((ogb_peer_local_player_leave(nullptr, &localIndex)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_leave(peer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_player_leave(peer, &localIndex)) == OGB_WRONG_ROLE);
-	CHECK((ogb_peer_local_player_request(nullptr, 0u, 0u)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_player_request(peer, 0u, 0u)) == OGB_WRONG_ROLE);
+	CHECK((ogb_peer_local_player_request(nullptr, OGB_LOCAL_PLAYER_JOIN, 0u)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_request(peer, 0u, 0u)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_request(peer, OGB_LOCAL_PLAYER_JOIN, 0u)) == OGB_WRONG_ROLE);
 	CHECK((ogb_peer_local_players(nullptr, players, sizeof(ogb_local_player), &count)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_players(peer, players, sizeof(ogb_local_player), &count)) == OGB_WRONG_ROLE);
 	CHECK((ogb_peer_local_player_notice(nullptr, notice, sizeof(notice), &length)) == OGB_INVALID_ARGUMENT);
@@ -331,32 +354,62 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	const char* remove = nullptr;
 	CHECK((ogb_local_coop_key_names(nullptr, &remove)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_local_coop_key_names(&add, nullptr)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_local_coop_key_names(&add, &remove)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_local_coop_key_names(&add, &remove)) == OGB_OK);
+	CHECK(std::string(add) == "Tab");
+	CHECK(std::string(remove) == "End");
 
 	PeerHandle client(clientConfig(1u));
 	ogb_peer* const clientPeer = client.peer;
 	CHECK((ogb_peer_set_scripted_input(clientPeer, 0u, &input)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_set_controls(clientPeer, 0u, &controls)) == OGB_NOT_IMPLEMENTED);
 	CHECK((ogb_peer_local_player_join(clientPeer, nullptr)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_player_join(clientPeer, &localIndex)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_local_player_join(clientPeer, &localIndex)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_local_player_leave(clientPeer, nullptr)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_player_leave(clientPeer, &localIndex)) == OGB_NOT_IMPLEMENTED);
-	CHECK((ogb_peer_local_player_request(clientPeer, 0u, OGB_MAX_LOCAL_PLAYERS)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_player_request(clientPeer, 0u, 1u)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_local_player_leave(clientPeer, &localIndex)) == OGB_BAD_STATE);
+	CHECK((ogb_peer_local_player_request(clientPeer, OGB_LOCAL_PLAYER_JOIN, OGB_MAX_LOCAL_PLAYERS)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_request(clientPeer, 3u, 1u)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_local_player_request(clientPeer, OGB_LOCAL_PLAYER_JOIN, 1u)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_local_players(clientPeer, nullptr, sizeof(ogb_local_player), &count)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_players(clientPeer, players, sizeof(ogb_local_player), nullptr)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_players(clientPeer, players, sizeof(ogb_local_player), &count)) == OGB_NOT_IMPLEMENTED);
+	for (ogb_local_player& player : players)
+		player = ogb_local_player{ 99u, 99u, 99u, 99u };
+	count = 99u;
+	CHECK((ogb_peer_local_players(clientPeer, players, sizeof(ogb_local_player), &count)) == OGB_OK);
+	CHECK(count == OGB_MAX_LOCAL_PLAYERS);
+	for (std::uint32_t index = 0u; index < OGB_MAX_LOCAL_PLAYERS; ++index)
+	{
+		INFO("local player " << index);
+		CHECK(players[index].state == OGB_LOCAL_PLAYER_ABSENT);
+		CHECK(players[index].sim_id == 0u);
+		CHECK(players[index].last_refusal == OGB_REFUSAL_NONE);
+		CHECK(players[index].refusal_serial == 0u);
+	}
+	CHECK(players[OGB_MAX_LOCAL_PLAYERS].state == 99u);
 	CHECK((ogb_peer_local_player_notice(clientPeer, notice, sizeof(notice), nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_player_notice(clientPeer, nullptr, 4u, &length)) == OGB_INVALID_ARGUMENT);
-	CHECK((ogb_peer_local_player_notice(clientPeer, nullptr, 0u, &length)) == OGB_NOT_IMPLEMENTED);
+	length = 99u;
+	CHECK((ogb_peer_local_player_notice(clientPeer, nullptr, 0u, &length)) == OGB_OK);
+	CHECK(length == 0u);
+	notice[0] = 'x';
+	CHECK((ogb_peer_local_player_notice(clientPeer, notice, sizeof(notice), &length)) == OGB_OK);
+	CHECK(length == 0u);
+	CHECK(notice[0] == '\0');
 	CHECK((ogb_peer_open(clientPeer)) == OGB_OK);
 	CHECK((ogb_peer_open(clientPeer)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_set_scripted_input(clientPeer, 0u, &input)) == OGB_NOT_READY);
+	CHECK((ogb_peer_set_scripted_input(clientPeer, 1u, &input)) == OGB_OK);
+	CHECK(countersOf(clientPeer).local_inputs_dropped == 1u);
 	CHECK((ogb_peer_start_session(clientPeer)) == OGB_NOT_READY);
 	CHECK((ogb_peer_frame(clientPeer, 0.01)) == OGB_OK);
 	CHECK(infoOf(clientPeer).link_state != OGB_LINK_CONNECTED);
 	CHECK(infoOf(clientPeer).link_state != OGB_LINK_NONE);
+	CHECK((ogb_peer_local_player_join(clientPeer, &localIndex)) == OGB_NOT_CONNECTED);
+	CHECK((ogb_peer_local_player_leave(clientPeer, &localIndex)) == OGB_NOT_CONNECTED);
+	CHECK((ogb_peer_local_player_request(clientPeer, OGB_LOCAL_PLAYER_JOIN, 1u)) == OGB_NOT_CONNECTED);
+	CHECK(countersOf(clientPeer).local_player_requests == 0u);
 	CHECK((ogb_peer_stop(clientPeer)) == OGB_OK);
+	CHECK((ogb_peer_local_player_join(clientPeer, &localIndex)) == OGB_BAD_STATE);
+	CHECK((ogb_peer_local_player_request(clientPeer, OGB_LOCAL_PLAYER_LEAVE, 1u)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_stop(clientPeer)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_frame(clientPeer, 0.01)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_start_session(clientPeer)) == OGB_ALREADY_STARTED);
@@ -468,8 +521,103 @@ TEST_CASE("OgbCapi.EveryListTakesItsVersionZeroElementSize", "[ogb]")
 	count = 99u;
 	CHECK(ogb_peer_poses(server.peer, poses.data(), sizeof(ogb_pose), 2u, &count) == OGB_OK);
 	CHECK(count == 0u);
-	CHECK(ogb_peer_local_players(client.peer, players, sizeof(ogb_local_player), &count) == OGB_NOT_IMPLEMENTED);
+	CHECK(ogb_peer_local_players(client.peer, players, sizeof(ogb_local_player), &count) == OGB_OK);
+	CHECK(count == OGB_MAX_LOCAL_PLAYERS);
 	CHECK(ogb_peer_local_players(server.peer, players, sizeof(ogb_local_player), &count) == OGB_WRONG_ROLE);
+}
+
+TEST_CASE("OgbCapi.CountersTakeTheBOneGateSizeAndFillOnlyItsFields", "[ogb]")
+{
+	PeerHandle server(authorityConfig());
+	constexpr std::uint32_t kGateBytes = 56u;
+	std::vector<unsigned char> bytes(sizeof(ogb_counters), 0xABu);
+	ogb_counters header{};
+	header.struct_size = kGateBytes;
+	header.abi_version = OGB_ABI_VERSION;
+	std::memcpy(bytes.data(), &header, 8u);
+	CHECK(ogb_peer_counters(server.peer, reinterpret_cast<ogb_counters*>(bytes.data())) == OGB_OK);
+	ogb_counters written{};
+	std::memcpy(&written, bytes.data(), sizeof(written));
+	CHECK(written.struct_size == kGateBytes);
+	CHECK(written.frames == 0u);
+	for (std::size_t index = kGateBytes; index < bytes.size(); ++index)
+	{
+		INFO("byte " << index);
+		CHECK(bytes[index] == 0xABu);
+	}
+	for (const std::uint32_t wrong : { kGateBytes - 8u, kGateBytes + 4u, static_cast<std::uint32_t>(sizeof(ogb_counters)) + 8u })
+	{
+		INFO("struct_size " << wrong);
+		ogb_counters counters{};
+		counters.struct_size = wrong;
+		counters.abi_version = OGB_ABI_VERSION;
+		CHECK(ogb_peer_counters(server.peer, &counters) == OGB_BAD_SIZE);
+	}
+}
+
+namespace
+{
+struct ConnectedClientStatuses
+{
+	bool        done = false;
+	ogb_status  leaveWithOnlyThePrimary = -1;
+	ogb_status  joins[3] = { -1, -1, -1 };
+	std::uint8_t joinIndices[3] = { 0u, 0u, 0u };
+	ogb_status  fourthJoin = -1;
+	ogb_status  noticeStatus = -1;
+	std::string notice;
+	std::uint32_t noticeLength = 0u;
+	std::uint32_t requests = 0u;
+};
+
+ConnectedClientStatuses connectedClientStatuses()
+{
+	auto result = std::make_shared<ConnectedClientStatuses>();
+	auto finished = std::make_shared<std::atomic<bool>>(false);
+	PeerThread server(authorityConfig());
+	REQUIRE(server.waitOpened(20.0));
+	PeerThread client(clientConfig(server.boundPort()), [result, finished](ogb_peer* peer)
+	{
+		if (finished->load() || infoOf(peer).link_state != OGB_LINK_CONNECTED)
+			return;
+		std::uint8_t index = 0u;
+		result->leaveWithOnlyThePrimary = ogb_peer_local_player_leave(peer, &index);
+		for (int join = 0; join < 3; ++join)
+		{
+			result->joins[join] = ogb_peer_local_player_join(peer, &index);
+			result->joinIndices[join] = index;
+		}
+		result->fourthJoin = ogb_peer_local_player_join(peer, &index);
+		char text[128] = {};
+		result->noticeStatus = ogb_peer_local_player_notice(peer, text, sizeof(text), &result->noticeLength);
+		result->notice = text;
+		result->requests = countersOf(peer).local_player_requests;
+		result->done = true;
+		finished->store(true);
+	});
+	waitUntil([&] { return finished->load(); }, 20.0);
+	client.join();
+	server.join();
+	return *result;
+}
+} // namespace
+
+TEST_CASE("OgbCapi.AConnectedClientRefusesALeaveWithOnlyThePrimaryAndAFifthLocalPlayerWithTheNotice", "[ogb]")
+{
+	const ConnectedClientStatuses statuses = connectedClientStatuses();
+	REQUIRE(statuses.done);
+	CHECK(statuses.leaveWithOnlyThePrimary == OGB_NO_LOCAL_PLAYER);
+	for (int join = 0; join < 3; ++join)
+	{
+		INFO("join " << join);
+		CHECK(statuses.joins[join] == OGB_OK);
+		CHECK(statuses.joinIndices[join] == static_cast<std::uint8_t>(join + 1));
+	}
+	CHECK(statuses.fourthJoin == OGB_LOCAL_PLAYER_LIMIT);
+	CHECK(statuses.requests == 3u);
+	CHECK(statuses.noticeStatus == OGB_OK);
+	CHECK(statuses.notice == "No local player added: this PC already has 4, the most one PC can have.");
+	CHECK(statuses.noticeLength == statuses.notice.size());
 }
 
 TEST_CASE("OgbCapi.ZEveryStatusCodeOfVersionZeroWasSeen", "[ogb]")
@@ -485,9 +633,6 @@ TEST_CASE("OgbCapi.ZEveryStatusCodeOfVersionZeroWasSeen", "[ogb]")
 	ogb_peer_config badVersionConfig = authorityConfig();
 	badVersionConfig.abi_version = OGB_ABI_VERSION + 1u;
 	seen.insert(ogb_peer_config_identity(&badVersionConfig, identity));
-	ogb_peer_config coopConfig = authorityConfig();
-	coopConfig.max_players = 5u;
-	seen.insert(ogb_peer_config_identity(&coopConfig, identity));
 
 	PeerHandle server(authorityConfig());
 	ogb_status wrongThread = OGB_OK;
@@ -507,9 +652,22 @@ TEST_CASE("OgbCapi.ZEveryStatusCodeOfVersionZeroWasSeen", "[ogb]")
 	PeerHandle client(clientConfig(1u));
 	REQUIRE(ogb_peer_open(client.peer) == OGB_OK);
 	seen.insert(ogb_peer_start_session(client.peer));
+	std::uint8_t localIndex = 0u;
+	seen.insert(ogb_peer_local_player_join(client.peer, &localIndex));
+	{
+		ogb_humanoid_model_data model{};
+		model.struct_size = sizeof(ogb_humanoid_model_data);
+		model.abi_version = OGB_ABI_VERSION;
+		seen.insert(ogb_humanoid_model(&model));
+	}
+	const ConnectedClientStatuses connected = connectedClientStatuses();
+	REQUIRE(connected.done);
+	seen.insert(connected.leaveWithOnlyThePrimary);
+	seen.insert(connected.fourthJoin);
 
 	const std::set<ogb_status> expected{ OGB_OK, OGB_INVALID_ARGUMENT, OGB_BAD_SIZE, OGB_BAD_VERSION, OGB_WRONG_THREAD, OGB_BAD_STATE,
-		OGB_ALREADY_STARTED, OGB_NOT_READY, OGB_WRONG_ROLE, OGB_OPEN_FAILED, OGB_NOT_IMPLEMENTED };
+		OGB_ALREADY_STARTED, OGB_NOT_READY, OGB_WRONG_ROLE, OGB_OPEN_FAILED, OGB_NOT_IMPLEMENTED, OGB_LOCAL_PLAYER_LIMIT, OGB_NOT_CONNECTED,
+		OGB_NO_LOCAL_PLAYER };
 	INFO("seen " << seen.size() << " codes");
 	CHECK(seen == expected);
 }

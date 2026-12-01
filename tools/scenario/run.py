@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coop  # noqa: E402
 import scenario  # noqa: E402
 
 BUSY_PROCESS = re.compile(
@@ -88,7 +89,7 @@ def write_atomically(path, text):
 
 
 class Launcher:
-    def __init__(self, exe, repo, run_dir, tag, epoch_file, server_port, bad_seed):
+    def __init__(self, exe, repo, run_dir, tag, epoch_file, server_port, bad_seed, extra_args=None):
         self.exe = exe
         self.repo = repo
         self.run_dir = run_dir
@@ -96,6 +97,7 @@ class Launcher:
         self.epoch_file = epoch_file
         self.server_port = server_port
         self.bad_seed = bad_seed
+        self.extra_args = extra_args or {}
         self.processes = {}
         self.records = {}
 
@@ -110,6 +112,7 @@ class Launcher:
                     "--epoch-file", str(self.epoch_file)]
         if role == self.bad_seed:
             command += ["--seed", OTHER_SEED]
+        command += self.extra_args.get(role, [])
         out = open(self.run_dir / ("%s.out.txt" % role), "w", encoding="utf-8")
         process = subprocess.Popen(command, cwd=self.repo, stdout=out, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL)
@@ -138,13 +141,67 @@ class Launcher:
                                                    " (killed)" if self.records[role]["killed"] else ""), flush=True)
 
 
+def default_timeline(launcher, epoch_file, events):
+    server = launcher.launch("server")
+    events["server_ready"] = wait_for_line(launcher.log_of("server"), "[Standin.Ready]", server,
+                                           scenario.GIVE_UP_SECONDS)
+    time.sleep(scenario.WARMUP_SECONDS)
+    client1 = launcher.launch("client1")
+    events["client1_own"] = wait_for_line(launcher.log_of("client1"), "[Standin.Own]", client1,
+                                          scenario.GIVE_UP_SECONDS)
+    client2a = launcher.launch("client2a")
+    events["client2a_own"] = wait_for_line(launcher.log_of("client2a"), "[Standin.Own]", client2a,
+                                           scenario.GIVE_UP_SECONDS)
+    epoch = time.time()
+    write_atomically(epoch_file, "%.6f\n" % epoch)
+    print("%s epoch %.6f written" % (time.strftime("%H:%M:%S"), epoch), flush=True)
+    while time.time() < epoch + scenario.seconds_of(scenario.REJOIN_TICK):
+        time.sleep(0.002)
+    client2b = launcher.launch("client2b")
+    events["client2b_own"] = wait_for_line(launcher.log_of("client2b"), "[Standin.Own]", client2b,
+                                           scenario.GIVE_UP_SECONDS)
+    launcher.wait_all(epoch + scenario.seconds_of(scenario.SERVER_QUIT_TICK) + scenario.GIVE_UP_SECONDS)
+    return epoch
+
+
+def coop_timeline(launcher, epoch_file, events):
+    server = launcher.launch("server")
+    events["server_ready"] = wait_for_line(launcher.log_of("server"), "[Standin.Ready]", server, coop.GIVE_UP_SECONDS)
+    time.sleep(coop.WARMUP_SECONDS)
+    for role in coop.CLIENTS:
+        process = launcher.launch(role)
+        events["%s_own" % role] = wait_for_line(launcher.log_of(role), "[Standin.Own]", process, coop.GIVE_UP_SECONDS)
+    epoch = time.time()
+    write_atomically(epoch_file, "%.6f\n" % epoch)
+    print("%s epoch %.6f written" % (time.strftime("%H:%M:%S"), epoch), flush=True)
+    launcher.wait_all(epoch + coop.seconds_of(coop.SERVER_QUIT_TICK) + coop.GIVE_UP_SECONDS)
+    return epoch
+
+
+def coop_extra_args(max_local_players):
+    players = ["--max-players", str(coop.MAX_PLAYERS)]
+    return {"server": players + ["--max-local-players", str(max_local_players)], "client1": players,
+            "client2": players}
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Runs the headless scenario as processes.")
+    parser = argparse.ArgumentParser(description="Runs a headless scenario as processes.")
+    parser.add_argument("scenario", nargs="?", choices=("default", "coop"), default="default",
+                        help="default: task 6's leave and rejoin; coop: two local players on client 1")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     parser.add_argument("--exe", default=None)
     parser.add_argument("--bad-seed", choices=scenario.CLIENTS, default=None)
+    parser.add_argument("--max-local-players", type=int, choices=range(1, coop.MAX_LOCAL_PLAYERS + 1),
+                        default=coop.MAX_LOCAL_PLAYERS, help="coop: the server's limit per connection")
     args = parser.parse_args()
+    if args.scenario == "coop" and args.bad_seed is not None:
+        print("run.py: --bad-seed is the default scenario's control", file=sys.stderr)
+        return 2
+    if args.scenario == "default" and args.max_local_players != coop.MAX_LOCAL_PLAYERS:
+        print("run.py: --max-local-players is the coop scenario's control", file=sys.stderr)
+        return 2
+    plan = coop if args.scenario == "coop" else scenario
 
     repo = Path(args.repo).resolve()
     exe = Path(args.exe).resolve() if args.exe else repo / "target" / "debug" / "standin.exe"
@@ -169,42 +226,31 @@ def main():
 
     run_dir.mkdir(parents=True)
     (run_dir / "scripts").mkdir()
-    for role in scenario.ROLES:
-        (run_dir / "scripts" / ("%s.txt" % role)).write_text(scenario.script_text(role), encoding="utf-8", newline="\n")
+    for role in plan.ROLES:
+        (run_dir / "scripts" / ("%s.txt" % role)).write_text(plan.script_text(role), encoding="utf-8", newline="\n")
     server_port = free_udp_port()
     epoch_file = run_dir / "epoch.txt"
     print("%s server port 127.0.0.1:%d" % (time.strftime("%H:%M:%S"), server_port), flush=True)
 
-    launcher = Launcher(exe, repo, run_dir, args.tag, epoch_file, server_port, args.bad_seed)
+    extra_args = coop_extra_args(args.max_local_players) if args.scenario == "coop" else None
+    launcher = Launcher(exe, repo, run_dir, args.tag, epoch_file, server_port, args.bad_seed, extra_args)
     events = {}
-    server = launcher.launch("server")
-    events["server_ready"] = wait_for_line(launcher.log_of("server"), "[Standin.Ready]", server,
-                                           scenario.GIVE_UP_SECONDS)
-    time.sleep(scenario.WARMUP_SECONDS)
-    client1 = launcher.launch("client1")
-    events["client1_own"] = wait_for_line(launcher.log_of("client1"), "[Standin.Own]", client1,
-                                          scenario.GIVE_UP_SECONDS)
-    client2a = launcher.launch("client2a")
-    events["client2a_own"] = wait_for_line(launcher.log_of("client2a"), "[Standin.Own]", client2a,
-                                           scenario.GIVE_UP_SECONDS)
-    epoch = time.time()
-    write_atomically(epoch_file, "%.6f\n" % epoch)
-    print("%s epoch %.6f written" % (time.strftime("%H:%M:%S"), epoch), flush=True)
-    while time.time() < epoch + scenario.seconds_of(scenario.REJOIN_TICK):
-        time.sleep(0.002)
-    client2b = launcher.launch("client2b")
-    events["client2b_own"] = wait_for_line(launcher.log_of("client2b"), "[Standin.Own]", client2b,
-                                           scenario.GIVE_UP_SECONDS)
-    launcher.wait_all(epoch + scenario.seconds_of(scenario.SERVER_QUIT_TICK) + scenario.GIVE_UP_SECONDS)
+    if args.scenario == "coop":
+        epoch = coop_timeline(launcher, epoch_file, events)
+    else:
+        epoch = default_timeline(launcher, epoch_file, events)
 
     bound = {}
-    for role in scenario.ROLES:
+    for role in plan.ROLES:
         line = find_line(launcher.log_of(role), "[Standin.Ready]")
         match = re.search(r" port=(\d+)", line or "")
         bound[role] = int(match.group(1)) if match else None
-    record = {"tag": args.tag, "exe": str(exe), "server_port": server_port, "bound_ports": bound, "epoch": epoch,
-              "bad_seed": args.bad_seed, "host_check": {"processes": len(processes), "busy": busy},
+    record = {"tag": args.tag, "scenario": args.scenario, "exe": str(exe), "server_port": server_port,
+              "bound_ports": bound, "epoch": epoch, "bad_seed": args.bad_seed,
+              "host_check": {"processes": len(processes), "busy": busy},
               "waits": {name: line is not None for name, line in events.items()}, "roles": launcher.records}
+    if args.scenario == "coop":
+        record["max_local_players"] = args.max_local_players
     write_atomically(run_dir / "run.json", json.dumps(record, indent=2) + "\n")
     print("%s run.json written; ports %s" % (time.strftime("%H:%M:%S"), bound), flush=True)
     return 0

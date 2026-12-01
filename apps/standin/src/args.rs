@@ -7,9 +7,15 @@ use std::time::Duration;
 
 pub const USAGE: &str = "usage:
   standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
+          [--max-players <1..8>] [--max-local-players <1..4>]
   standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>]
-          [--seed <HEX64>] [--ready-timeout <S>]
+          [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>]
   standin            (prints the ABI version and the backend token)";
+
+/// `--max-players`' range: og-brawler's `hardPlayerCeiling`, the ABI's `max_players` range.
+pub const MAX_PLAYERS: u32 = 8;
+/// `--max-local-players`' range: og-brawler's `maxLocalPlayersPerClient`.
+pub const MAX_LOCAL_PLAYERS: u32 = 4;
 
 pub const DEFAULT_SEED: [u8; 32] = [0x5A; 32];
 
@@ -30,6 +36,8 @@ pub struct Args {
     pub epoch_file: Option<PathBuf>,
     pub seed: [u8; 32],
     pub ready_timeout: Duration,
+    pub max_players: Option<u32>,
+    pub max_local_players: Option<u32>,
 }
 
 impl Args {
@@ -48,6 +56,8 @@ impl Args {
             epoch_file: None,
             seed: DEFAULT_SEED,
             ready_timeout: Duration::from_secs(20),
+            max_players: None,
+            max_local_players: None,
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -83,6 +93,16 @@ impl Args {
                         .ok_or_else(|| format!("--ready-timeout {text}: not a positive number"))?;
                     args.ready_timeout = Duration::from_secs_f64(seconds);
                 }
+                "--max-players" => {
+                    args.max_players = Some(parse_count("--max-players", &value()?, MAX_PLAYERS)?)
+                }
+                "--max-local-players" => {
+                    args.max_local_players = Some(parse_count(
+                        "--max-local-players",
+                        &value()?,
+                        MAX_LOCAL_PLAYERS,
+                    )?)
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -106,6 +126,12 @@ impl Args {
                 if port.is_some() {
                     return Err(
                         "--port is a server argument; a client binds an ephemeral port".to_owned(),
+                    );
+                }
+                if args.max_local_players.is_some() {
+                    return Err(
+                        "--max-local-players is a server argument: the server seats local players"
+                            .to_owned(),
                     );
                 }
                 if !headless {
@@ -135,6 +161,13 @@ fn parse_port(text: &str) -> Result<u16, String> {
         .ok()
         .filter(|port| *port != 0)
         .ok_or_else(|| format!("--port {text}: not a port in 1..65535"))
+}
+
+fn parse_count(flag: &str, text: &str, most: u32) -> Result<u32, String> {
+    text.parse::<u32>()
+        .ok()
+        .filter(|count| (1..=most).contains(count))
+        .ok_or_else(|| format!("{flag} {text}: not a count in 1..{most}"))
 }
 
 fn checked_name(flag: &str, text: String) -> Result<String, String> {
@@ -205,7 +238,39 @@ mod tests {
         assert_eq!(client.role, "client");
         assert_eq!(client.script, Some(PathBuf::from("a.txt")));
         assert_eq!(client.seed, [0xA5; 32]);
+        assert_eq!(client.max_players, None);
         assert_eq!(parse(&[]).unwrap().mode, Mode::Info);
+    }
+
+    #[test]
+    fn the_coop_limits_parse_and_only_the_server_takes_the_local_one() {
+        let server = parse(&[
+            "--server",
+            "--port",
+            "7001",
+            "--max-players",
+            "8",
+            "--max-local-players",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(
+            (server.max_players, server.max_local_players),
+            (Some(8), Some(1))
+        );
+        let client = parse(&[
+            "--client",
+            "--connect",
+            "127.0.0.1:7001",
+            "--headless",
+            "--max-players",
+            "3",
+        ])
+        .unwrap();
+        assert_eq!(
+            (client.max_players, client.max_local_players),
+            (Some(3), None)
+        );
     }
 
     #[test]
@@ -234,6 +299,19 @@ mod tests {
             &["--server", "--port", "1", "--role", ".."],
             &["--server", "--port", "1", "--ready-timeout", "-1"],
             &["--server", "--port"],
+            &["--server", "--port", "1", "--max-players", "0"],
+            &["--server", "--port", "1", "--max-players", "9"],
+            &["--server", "--port", "1", "--max-local-players", "0"],
+            &["--server", "--port", "1", "--max-local-players", "5"],
+            &["--server", "--port", "1", "--max-local-players", "x"],
+            &[
+                "--client",
+                "--headless",
+                "--connect",
+                "127.0.0.1:1",
+                "--max-local-players",
+                "2",
+            ],
             &["--frobnicate"],
         ] {
             assert!(parse(words).is_err(), "{words:?} was accepted");

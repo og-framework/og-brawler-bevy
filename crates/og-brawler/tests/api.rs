@@ -117,3 +117,37 @@ fn the_config_builders_reach_the_world_identity() {
     assert_eq!(client.server_address(), server);
     assert_eq!(client.identity().unwrap(), identity);
 }
+
+#[test]
+fn the_coop_limits_reach_the_config_stay_out_of_the_identity_and_are_checked_at_create() {
+    let base = PeerConfig::authority().unwrap();
+    assert_eq!(base.as_raw().max_players, 8);
+    assert_eq!(base.as_raw().max_local_players_per_connection, 4);
+    let limited = base.max_players(3).max_local_players_per_connection(1);
+    assert_eq!(limited.as_raw().max_players, 3);
+    assert_eq!(limited.as_raw().max_local_players_per_connection, 1);
+    assert_eq!(limited.identity().unwrap(), base.identity().unwrap());
+    assert!(og_brawler::Peer::create(&limited).is_ok());
+    for refused in [base.max_players(0), base.max_players(9)] {
+        assert_eq!(
+            og_brawler::Peer::create(&refused).err(),
+            Some(Error::InvalidArgument)
+        );
+    }
+    for refused in [
+        base.max_local_players_per_connection(0),
+        base.max_local_players_per_connection(5),
+    ] {
+        assert_eq!(
+            og_brawler::Peer::create(&refused).err(),
+            Some(Error::InvalidArgument)
+        );
+    }
+}
+
+#[test]
+fn the_local_coop_key_names_are_og_brawlers() {
+    let names = og_brawler::Peer::local_coop_key_names().unwrap();
+    assert_eq!(names.add, "Tab");
+    assert_eq!(names.remove, "End");
+}

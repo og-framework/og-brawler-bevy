@@ -1,16 +1,20 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # The scenario harness — rationale
 
-For `tools/scenario/` (og-brawler-bevy task 6): `scenario.py` (the timeline and the scripts), `run.py` (runs one
-scenario as processes), `check.py` (checks a run's logs) and `test_check.py` (its self-test). It is og-sim-session's
+For `tools/scenario/` (og-brawler-bevy task 6; the `coop` scenario, task 55): `scenario.py` (the timeline and the
+scripts), `run.py` (runs one scenario as processes), `check.py` (checks a run's logs) and `test_check.py` (its
+self-test); for `coop`, `coop.py`, `coop_check.py` and `test_coop_check.py` (§7). It is og-sim-session's
 headless scenario (`extern/og-sim-session/og-sim-session/tests/HeadlessScenario.h`, rationale
 `HeadlessScenario-rationale.md` there) with the brawler instead of the test game, and one process per peer over UDP on
 127.0.0.1 instead of one thread per peer. Python 3 standard library only; the scripts write no bytecode.
 
 ```
-python tools/scenario/run.py --tag <T> [--bad-seed client1|client2a|client2b] [--exe <standin.exe>]
-python tools/scenario/check.py runs/<T>
+python tools/scenario/run.py [default] --tag <T> [--bad-seed client1|client2a|client2b] [--exe <standin.exe>]
+python tools/scenario/check.py [default] runs/<T>
 python tools/scenario/test_check.py
+python tools/scenario/run.py coop --tag <T> [--max-local-players 1..4] [--exe <standin.exe>]
+python tools/scenario/check.py coop runs/<T>
+python tools/scenario/test_coop_check.py
 ```
 
 Run from the repository root after `cargo build -p standin`; `run.py` uses `target/debug/standin.exe` by default.
@@ -18,6 +22,9 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 
 <!-- lint-external-ref: t6_badseed -- a run's tag: run.py's output folder runs/t6_badseed, which git ignores and the lint does not index -->
 <!-- lint-external-ref: test_the_baseline_counts_a_known_log -- a Python test method in tools/scenario/test_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: test_the_phase_figures_count_a_known_log -- a Python test method in tools/scenario/test_coop_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: test_the_coop_scripts_are_the_timeline -- a Python test method in tools/scenario/test_coop_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: t55_maxlocal1 -- a run's tag: run.py's output folder runs/t55_maxlocal1, which git ignores and the lint does not index -->
 
 ## 1. The timeline
 
@@ -48,7 +55,9 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 ## 2. `run.json` and the run folder
 
 `runs/<T>/` holds `<role>.log` (the stand-in's log), `<role>.out.txt` (its standard output and error), `scripts/`,
-`epoch.txt`, `run.json` and, after `check.py`, `baseline.json`. `run.json` records the tag, the executable, the server
+`epoch.txt`, `run.json` and, after `check.py`, `baseline.json`. `run.json` records the tag, the scenario (task 55;
+`check.py` refuses, exit 2, to check a run of the other scenario; a run without the field is `default`), the executable,
+the server
 port, each role's bound port (from its `[Standin.Ready]` line), the epoch, the bad-seed role, the host check, which waits
 succeeded, and per role the command line, pid, launch and exit times, exit code and whether it was killed.
 
@@ -132,3 +141,101 @@ streaming against these flat-floor numbers.
 - `test_check.py`'s `test_the_baseline_counts_a_known_log` is the known figure: a log with one Gate window
   (`requested=2`), one Apply window (`finishes=2`) and two correction windows (`7` + `3`, `disagreed` `1` + `0`) over
   17.48 s gives exactly those sums and `round(sum ÷ 17.48 × 60, 2)` per minute.
+
+## 7. The `coop` scenario (task 55)
+
+Design §6.6 and §7: two local players on one client, a drop-in and a drop-out, seen by a second client. `coop.py` holds
+the timeline and the scripts, `coop_check.py` the checks, `test_coop_check.py` their self-test. It reuses `run.py`'s
+launcher and `check.py`'s log reader and generic checks.
+
+**The timeline** (`run.py coop`):
+
+| Step | What happens |
+|---|---|
+| 1 | The host check and the port, as §1 and §3; three scripts |
+| 2 | `server` starts with `--max-players 8 --max-local-players 4` (or the `--max-local-players` given to `run.py`); wait for its `[Standin.Ready]`, then 2 s |
+| 3 | `client1`, then `client2`, each with `--max-players 8`; wait for each one's `[Standin.Own]` |
+| 4 | The epoch file: script tick 0 |
+| 5 | Client 1's player 0 walks from tick 0; at tick 120 client 1 asks for a second local player (`join_local`); player 1 walks from tick 140; at tick 360 client 1 removes it (`leave_local`) |
+| 6 | Both clients quit at tick 600, the server at 720; `run.json` with `"scenario": "coop"` |
+
+- **`--max-players` goes to the clients too:** a client's own `max_players` is used only in its session-full notice
+  (task 54's A3), so the clients get the server's value, and a notice would name the server's limit.
+- **The scripts:** player 0 walks legs along x only (60 ticks, 50 walking and 10 idle), toward −x first; player 1
+  walks three legs along z, from ticks 140, 200 and 260, then stands until the leave. og-brawler's seat policy places
+  player 1 1.5 m toward +x of player 0, so the two never close on each other, and each axis is one player's: a leg's
+  motion along the other axis is the other player's input. Client 2 stands (`0 idle`) and watches.
+- **The server logs its poses** (`[Standin.Pose]`, every 5 ticks; `Standin-rationale.md` §3), so the check can see
+  each character move as its own script says.
+
+**The checks** (`check.py coop runs/<T>`): 19.
+
+| Check | Passes when |
+|---|---|
+| `exit-codes` | `run.json` names the `coop` scenario and all three processes exited 0 |
+| `no-og-check-failed` | as §4 |
+| `startup-tags:<role>` (3) | as §4 |
+| `own-local:<client>` (2) | the client's own sim id was spawned `local=1 local_index=0`; every other brawler but client 1's joiner was spawned remote |
+| `roster:<client>` (2) | as §4, the joiner among the server's ids |
+| `coop-requests:client1` | one join request for index 1 within 6 ticks of tick 120 and one leave request within 6 ticks of tick 360, and no other request; index 1's states include `Requested`, `Live`, `Leaving`, `Absent` in that order and end `Absent`; no refusal (no `[OgbCapi.LocalPlayer] refused` line, every state line `refusal=none`) |
+| `coop-add:client1` | exactly one brawler was spawned `local=1 local_index=1` (the joiner), no earlier than tick 114 and before tick 360, and it is the sim id of every `Live` line of index 1 |
+| `coop-add:client2` | client 2 spawned the joiner `local=0 local_index=none`, in the same tick bounds |
+| `coop-seat:server` | the server granted one seat beyond index 0, at index 1, to the joiner's id, between ticks 114 and 360, and vacated the same seat no earlier than tick 354 |
+| `coop-remove:<role>` (3) | the role despawned the joiner (the server: the id its seat named) between ticks 354 and 480 |
+| `coop-inputs:server` | between ticks 130 and 350 the server collected at least 198 remote inputs (90 % of 220 ticks) from each of client 1's characters' queues (`[CollectInput] id=<N> … source=RemoteQueue`) |
+| `coop-moves:server` | every walking leg of either character that lies inside ticks 130 to 350 moved that character at least 0.5 m along its direction and at most 0.25 m across it, on the server, between the poses 15 ticks after the leg's start and 15 ticks after its end |
+| `server-counters` | `result=ok`, `refusals=0`, `joined=2`, `left=2` |
+
+- **"Both characters' scripted inputs applied between ticks 130 and 350"** is two checks: `coop-inputs` (the server
+  took each character's input from its own queue on at least 90 % of the ticks) and `coop-moves` (what it applied was
+  the script's: each character walked its own axis). A walking leg is 50 ticks at 1 m/s, 0.83 m; the server measured
+  0.77 to 0.79 m and 0 m across. The 15-tick lag covers the input delay, 6 ticks here (`releaseTick` − `captureTick` in the server's `[Release]` lines), and the presentation.
+- **The joiner's id** comes from client 1's spawn line with `local_index=1`; the server's checks read the id its seat
+  grant names and require it to be the same. An ambiguous joiner (two such spawns) fails every check that uses it.
+- **Not observable here: the order of the C ABI's client wiring** (task 54's review, mutants M2 and M3; connection
+  events and refusals before the roster listing in `serviceClientFrame`). The order matters only when a `Connected`
+  event, a refusal and a roster change for the same index meet in one frame. In v0 none can:
+  - the client never reconnects, and og-net raises no second `Connected`, so `onConnected` never finds a wanted,
+    `Absent` index;
+  - a refused request never also gets a roster entry;
+  - the one crossing the design names, a leave crossing a server-side removal (§6.11, `NotSeated`), needs a removal
+    the client did not ask for, which this scenario does not make.
+
+  A reconnect task should pin both mutants.
+
+**The seen-failing cases:**
+- **The AC's own:** `run.py coop --max-local-players 1`. The server's desk refuses index 1 with `IndexOutOfRange`, and
+  client 1 logs `[OgbCapi.LocalPlayer] refused op=Join index=1 reason=IndexOutOfRange`; index 1 goes `Requested` then
+  `Absent` with that refusal, and its `leave_local` is refused on the client (`NoLocalPlayer`). Run `t55_maxlocal1`:
+  `check.py coop` fails exactly the nine checks that need the Add (`coop-requests:client1`, both `coop-add`,
+  `coop-seat:server`, the three `coop-remove`, `coop-inputs:server`, `coop-moves:server`); 10 of 19 pass.
+- **Every check's own:** `test_coop_check.py` writes a synthetic passing run (three logs, `run.json`), asserts that it
+  passes all 19 checks, then applies 42 poisons, **one per clause** of each check, each on a fresh copy, and asserts
+  that exactly the checks each poison names fail; every one of the 19 checks is named by at least one poison
+  (asserted). Among them: a default run's `run.json`; the join request at tick 200; the leave at tick 300; index 1
+  never `Leaving`; index 1 `Requested` again after its last `Absent`; a second join request (index 2); a refusal line;
+  the joiner spawned before the join; index 1 `Live` with another sim id; client 2 seeing the joiner only after the
+  leave, local, `local=1` with no index, or `local=0` with index 1 (one poison per field of the remote listing); no
+  vacated seat; a vacate of another id than the grant's; the seat at index 2; a seat granted before the join; the
+  server seating another id than client 1's joiner (fails the four server checks that use it); the joiner despawned at
+  tick 500, never, or before the leave; half the joiner's inputs missing; the primary's inputs from another source
+  than its queue (`source=Hold`); the primary's inputs missing between ticks 130 and 350 only; the joiner walking along
+  x; the joiner walking diagonally (as far along its axis as across it); the primary's poses missing; and the
+  start-up, exit-code, `OG_CHECK`, own-local, roster and counter poisons of §5.
+- **The clause mutants** (task 55's review, rework 1): 20 copies of `coop_check.py`, each with one clause deleted, make
+  `test_coop_check.py` fail, except one that no longer applies: `coop-moves`' "both characters were measured" clause was
+  always true (each window leg is listed for both ids, measured or not) and was deleted; a missing pose already fails
+  that leg.
+- `test_the_coop_scripts_are_the_timeline` checks the scripts against the timeline; the stand-in's own tests parse the
+  command forms (`Standin-rationale.md` §2).
+
+**The baseline (not gated).** `check.py coop` writes `baseline.json` and prints:
+- each client's whole-session figures, as §6;
+- **client 1's co-op and solo windows:** each probe window is 120 ticks and ends at its line. A window is a co-op
+  window when at least 75 % of it lies between ticks 120 and 360, and a solo window when none of it does. Each figure
+  is summed over its own line's windows and divided by their total length. This compares two local players with one in
+  the same run and process;
+- how many listings differed from a spawn's tags (`[OgBevy.Brawler] listed`, `BevyOgBrawler-rationale.md` §9).
+
+`test_the_phase_figures_count_a_known_log` is the known figure: four Gate windows (ticks 110, 230, 350, 470) and four
+Divergence windows (118, 238, 358, 478); co-op takes 230 and 350 (and 238, 358), solo takes 110 (and 118).

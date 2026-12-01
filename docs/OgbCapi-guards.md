@@ -31,6 +31,11 @@ site. Ids are never reused.
 - **Seen failing:** see `OgbCapi-rationale.md` §5.
 - **What breaks if it moves:** the identity is computed once, in `ogb_peer_create`, from the config the game is built from.
   An override added after the identity, or read from somewhere else, is outside it.
+  - og-net compares the identity only when no admit hook is set; with a hook, the hook alone decides (task 4's review note
+    N1). Every Std server has one, og-sim-host's `StdAdmission`, which compares the identity before it refuses a full
+    session (og-sim-host's `StdSessionHost-guards.md` G-01). An admit hook of this ABI's own, or a Std host whose hook
+    checked only the free seats, would admit a client with another kill plane or other spawn points. Seen failing:
+    `OgbCapi-rationale.md` §11.
 
 ## G-03 — the frame-thread check comes first
 
@@ -63,7 +68,7 @@ site. Ids are never reused.
   call.
 - **Prohibition:** do not post input on the authority.
 - **Consequence:** the authority samples no input: `SessionThreads.h` gives it no `SampleInput` row, and the characters
-  `admitConnections` registers carry no input provider. Their input arrives from the clients over the wire. A post would
+  the seat desk registers (og-sim-host's `seatGranted`) carry no input provider. Their input arrives from the clients over the wire. A post would
   land in a mailbox that nothing reads, and the caller would believe it drove a brawler.
 - **Seen failing:** with either call's role test removed in a scratch build, the validation case got `OGB_BAD_STATE` (scripted
   input) or `OGB_NOT_IMPLEMENTED` (controls) on the authority instead of `OGB_WRONG_ROLE`.
@@ -79,3 +84,16 @@ site. Ids are never reused.
   Unreal's order (the seed is once, and before the composition exists). A write from the ABI bypasses those checks and,
   unless it is also hashed, the handshake (std-game design R9).
 - **What breaks if it moves:** nothing, as long as every static-data change goes through the game's config.
+
+## G-07 — the own brawler is the roster's local entry of index 0
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ownSimIdOf`, the index test.
+- **Prohibition:** do not take the client's own sim id from any local roster entry (`isLocal()`, the first or the last one).
+- **Consequence:** since task 54 a client's roster can list several local entries, one per local player. A client that
+  joins a local player before its own start (allowed once connected) can list the joiner too. Taken as the own brawler,
+  the joiner would be registered at the start as the own brawler, `own_sim_id` would name it, and index 0's scripted
+  input would drive it, while the real primary is adopted later as one more local brawler.
+- **Seen failing:** with the test replaced by `entry.isLocal()` in a scratch build, the join-before-start case's own sim id
+  was 2, the joiner's, against 1 (`OgbCapi-rationale.md` §11).
+- **What breaks if it moves:** `ogb_peer_start_session` and the opened client's frame both read the own sim id through
+  `ownSimIdOf`; a second reader must make the same test.

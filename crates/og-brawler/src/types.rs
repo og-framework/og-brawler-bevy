@@ -178,6 +178,16 @@ pub struct Counters {
     pub clock_skips: u32,
     /// The clock's hard resyncs.
     pub clock_hard_resyncs: u32,
+    /// Local-player requests sent (client).
+    pub local_player_requests: u32,
+    /// Local-player refusals taken from the server (client).
+    pub local_player_refusals: u32,
+    /// Local-player refusals the link dropped from its full queue (client).
+    pub local_player_refusals_dropped: u32,
+    /// Scripted inputs dropped for a local index that is not live (client).
+    pub local_inputs_dropped: u32,
+    /// Free session seats, once started (authority).
+    pub seats_free: u32,
 }
 
 impl Counters {
@@ -193,6 +203,11 @@ impl Counters {
             clock_stalls: raw.clock_stalls,
             clock_skips: raw.clock_skips,
             clock_hard_resyncs: raw.clock_hard_resyncs,
+            local_player_requests: raw.local_player_requests,
+            local_player_refusals: raw.local_player_refusals,
+            local_player_refusals_dropped: raw.local_player_refusals_dropped,
+            local_inputs_dropped: raw.local_inputs_dropped,
+            seats_free: raw.seats_free,
         }
     }
 }
@@ -283,4 +298,122 @@ impl ScriptedInput {
             reserved0: 0,
         }
     }
+}
+
+/// A local player's state on its client, from `ogb_peer_local_players`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalPlayerState {
+    /// `OGB_LOCAL_PLAYER_ABSENT`.
+    Absent,
+    /// `OGB_LOCAL_PLAYER_REQUESTED`.
+    Requested,
+    /// `OGB_LOCAL_PLAYER_LIVE`.
+    Live,
+    /// `OGB_LOCAL_PLAYER_LEAVING`.
+    Leaving,
+    /// A value this crate does not name.
+    Other(u32),
+}
+
+impl LocalPlayerState {
+    const fn from_raw(raw: u32) -> LocalPlayerState {
+        match raw {
+            sys::OGB_LOCAL_PLAYER_ABSENT => LocalPlayerState::Absent,
+            sys::OGB_LOCAL_PLAYER_REQUESTED => LocalPlayerState::Requested,
+            sys::OGB_LOCAL_PLAYER_LIVE => LocalPlayerState::Live,
+            sys::OGB_LOCAL_PLAYER_LEAVING => LocalPlayerState::Leaving,
+            other => LocalPlayerState::Other(other),
+        }
+    }
+}
+
+/// A local-player request: join or leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalPlayerOp {
+    /// `OGB_LOCAL_PLAYER_JOIN`.
+    Join,
+    /// `OGB_LOCAL_PLAYER_LEAVE`.
+    Leave,
+}
+
+impl LocalPlayerOp {
+    pub(crate) const fn raw(self) -> u8 {
+        match self {
+            LocalPlayerOp::Join => sys::OGB_LOCAL_PLAYER_JOIN as u8,
+            LocalPlayerOp::Leave => sys::OGB_LOCAL_PLAYER_LEAVE as u8,
+        }
+    }
+}
+
+/// Why the server refused a local-player request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalPlayerRefusal {
+    /// `OGB_REFUSAL_NOT_SUPPORTED`.
+    NotSupported,
+    /// `OGB_REFUSAL_INDEX_OUT_OF_RANGE`.
+    IndexOutOfRange,
+    /// `OGB_REFUSAL_ALREADY_SEATED`.
+    AlreadySeated,
+    /// `OGB_REFUSAL_NOT_SEATED`.
+    NotSeated,
+    /// `OGB_REFUSAL_SESSION_FULL`.
+    SessionFull,
+    /// `OGB_REFUSAL_PRIMARY_STAYS`.
+    PrimaryStays,
+    /// `OGB_REFUSAL_SPAWN_FAILED`.
+    SpawnFailed,
+    /// A value this crate does not name.
+    Other(u32),
+}
+
+impl LocalPlayerRefusal {
+    const fn from_raw(raw: u32) -> Option<LocalPlayerRefusal> {
+        Some(match raw {
+            sys::OGB_REFUSAL_NONE => return None,
+            sys::OGB_REFUSAL_NOT_SUPPORTED => LocalPlayerRefusal::NotSupported,
+            sys::OGB_REFUSAL_INDEX_OUT_OF_RANGE => LocalPlayerRefusal::IndexOutOfRange,
+            sys::OGB_REFUSAL_ALREADY_SEATED => LocalPlayerRefusal::AlreadySeated,
+            sys::OGB_REFUSAL_NOT_SEATED => LocalPlayerRefusal::NotSeated,
+            sys::OGB_REFUSAL_SESSION_FULL => LocalPlayerRefusal::SessionFull,
+            sys::OGB_REFUSAL_PRIMARY_STAYS => LocalPlayerRefusal::PrimaryStays,
+            sys::OGB_REFUSAL_SPAWN_FAILED => LocalPlayerRefusal::SpawnFailed,
+            other => LocalPlayerRefusal::Other(other),
+        })
+    }
+}
+
+/// One local player of a client, from `ogb_peer_local_players`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalPlayer {
+    /// The local player index.
+    pub local_index: u8,
+    /// The player's state.
+    pub state: LocalPlayerState,
+    /// The brawler's sim id while the server lists it.
+    pub sim_id: Option<u32>,
+    /// The server's last refusal for this index.
+    pub last_refusal: Option<LocalPlayerRefusal>,
+    /// How many refusals this index has had.
+    pub refusal_serial: u32,
+}
+
+impl LocalPlayer {
+    pub(crate) fn from_raw(local_index: u8, raw: &sys::ogb_local_player) -> LocalPlayer {
+        LocalPlayer {
+            local_index,
+            state: LocalPlayerState::from_raw(raw.state),
+            sim_id: (raw.sim_id != 0).then_some(raw.sim_id),
+            last_refusal: LocalPlayerRefusal::from_raw(raw.last_refusal),
+            refusal_serial: raw.refusal_serial,
+        }
+    }
+}
+
+/// The two key names og-brawler's join screen binds to adding and removing a local player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalCoopKeyNames {
+    /// The key that adds a local player.
+    pub add: &'static str,
+    /// The key that removes the last local player.
+    pub remove: &'static str,
 }

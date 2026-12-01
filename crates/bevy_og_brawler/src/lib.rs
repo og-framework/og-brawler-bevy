@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-// docs/BevyOgBrawler-rationale.md
+// docs/BevyOgBrawler-rationale.md · docs/BevyOgBrawler-guards.md
 
 mod camera_lend;
 
@@ -14,14 +14,14 @@ use std::time::Duration;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use og_brawler::{
-    Brawler as BrawlerEntry, Counters, DisconnectReason, Error, LinkState, Peer, PeerConfig,
-    PeerInfo, Phase, Pose, Role, ScriptedInput,
+    Brawler as BrawlerEntry, Counters, DisconnectReason, Error, LinkState, LocalPlayer,
+    LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, PeerInfo, Phase, Pose, Role, ScriptedInput,
 };
 
 /// The `log` target of this plugin's own lines.
 pub const LOG_TARGET: &str = "bevy_og_brawler";
 
-/// The most local players one client can hold; version 0 of the C ABI accepts only index 0.
+/// The most local players one client can hold: og-brawler's `kLocalPlayerCount`, indices 0 to 3.
 pub const MAX_LOCAL_PLAYERS: usize = 4;
 
 /// Adds the session peer of `config` to the app and drives it every frame.
@@ -39,7 +39,8 @@ impl OgBrawlerPlugin {
 /// The plugin's system sets: `Frame` and `Lend` in `PreUpdate`, `Present` in `Update`, `Stop` in `Last`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OgBrawlerSystems {
-    /// Posts the local inputs, runs the peer's frame and starts its session once it can.
+    /// Sends the local-player requests, posts the local inputs, runs the peer's frame, starts its session once it can
+    /// and refreshes `LocalPlayers`.
     Frame,
     /// Writes the lent pose into the host's camera, after `Frame`.
     Lend,
@@ -131,35 +132,82 @@ pub struct LocalScriptedInputs {
     pub players: [Option<ScriptedInput>; MAX_LOCAL_PLAYERS],
 }
 
+/// A client's local players as of its last frame, one per index; empty on an authority.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct LocalPlayers {
+    players: Vec<LocalPlayer>,
+}
+
+impl LocalPlayers {
+    /// The player at `local_index`.
+    pub fn get(&self, local_index: u8) -> Option<&LocalPlayer> {
+        self.players.get(usize::from(local_index))
+    }
+
+    /// Every index's player, by index.
+    pub fn iter(&self) -> impl Iterator<Item = &LocalPlayer> + '_ {
+        self.players.iter()
+    }
+
+    /// The players the server has seated and the roster lists.
+    pub fn live(&self) -> impl Iterator<Item = &LocalPlayer> + '_ {
+        self.players
+            .iter()
+            .filter(|player| player.state == LocalPlayerState::Live)
+    }
+}
+
+/// Asks the server for one more local player on this client: the lowest index not yet wanted.
+#[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestLocalPlayerJoin;
+
+/// Asks the server to remove this client's highest wanted local player; player 0 stays.
+#[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestLocalPlayerLeave;
+
 /// The entity of each registered brawler, by sim id.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct BrawlerEntities {
-    by_sim_id: BTreeMap<u32, Entity>,
+    by_sim_id: BTreeMap<u32, Tagged>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Tagged {
+    entity: Entity,
+    local_index: Option<u8>,
+    listed_otherwise: bool,
 }
 
 impl BrawlerEntities {
     /// The entity of `sim_id`, while it is registered.
     pub fn get(&self, sim_id: u32) -> Option<Entity> {
-        self.by_sim_id.get(&sim_id).copied()
+        self.by_sim_id.get(&sim_id).map(|tagged| tagged.entity)
     }
 
     /// The registered sim ids and their entities, by sim id.
     pub fn iter(&self) -> impl Iterator<Item = (u32, Entity)> + '_ {
         self.by_sim_id
             .iter()
-            .map(|(sim_id, entity)| (*sim_id, *entity))
+            .map(|(sim_id, tagged)| (*sim_id, tagged.entity))
     }
 }
 
-/// A registered brawler.
+/// A registered brawler; its fields are the listing at its spawn and do not change.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Brawler {
     /// The brawler's sim id.
     pub sim_id: u32,
-    /// The local player index of a client's own brawler.
+    /// The local player index of one of this client's own brawlers.
     pub local_index: Option<u8>,
     /// Whether this peer drives the brawler.
     pub is_local: bool,
+}
+
+/// One of this client's local brawlers, with its local player index; set at spawn and kept until the despawn.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalBrawler {
+    /// The local player index, 0 to 3.
+    pub local_index: u8,
 }
 
 /// A brawler's presented pose, from the peer's presenter.
@@ -226,7 +274,10 @@ impl Plugin for OgBrawlerPlugin {
         }
         app.insert_resource(status)
             .init_resource::<LocalScriptedInputs>()
+            .init_resource::<LocalPlayers>()
             .init_resource::<BrawlerEntities>()
+            .add_message::<RequestLocalPlayerJoin>()
+            .add_message::<RequestLocalPlayerLeave>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Frame)
             .configure_sets(Update, OgBrawlerSystems::Present)
             .configure_sets(Last, OgBrawlerSystems::Stop)
@@ -247,15 +298,35 @@ fn drive_peer(
     peer: Option<NonSendMut<BrawlerPeer>>,
     time: Res<Time<Real>>,
     inputs: Res<LocalScriptedInputs>,
+    mut joins: MessageReader<RequestLocalPlayerJoin>,
+    mut leaves: MessageReader<RequestLocalPlayerLeave>,
     mut status: ResMut<PeerStatus>,
+    mut local_players: ResMut<LocalPlayers>,
 ) {
+    let requests: Vec<LocalPlayerOp> = joins
+        .read()
+        .map(|_| LocalPlayerOp::Join)
+        .chain(leaves.read().map(|_| LocalPlayerOp::Leave))
+        .collect();
     let Some(mut peer) = peer else {
         return;
     };
-    drive(&mut peer.peer, time.delta(), &inputs, &mut status);
+    let frame = Frame {
+        delta: time.delta(),
+        requests: &requests,
+        inputs: &inputs,
+    };
+    drive(&mut peer.peer, &frame, &mut status, &mut local_players);
+}
+
+struct Frame<'a> {
+    delta: Duration,
+    requests: &'a [LocalPlayerOp],
+    inputs: &'a LocalScriptedInputs,
 }
 
 trait FrameDoor {
+    fn local_player_request(&mut self, op: LocalPlayerOp) -> og_brawler::Result<u8>;
     fn set_scripted_input(
         &mut self,
         local_index: u8,
@@ -265,9 +336,17 @@ trait FrameDoor {
     fn start_session(&mut self) -> og_brawler::Result<()>;
     fn info(&self) -> og_brawler::Result<PeerInfo>;
     fn counters(&self) -> og_brawler::Result<Counters>;
+    fn local_players(&self) -> og_brawler::Result<Vec<LocalPlayer>>;
 }
 
 impl FrameDoor for Peer {
+    fn local_player_request(&mut self, op: LocalPlayerOp) -> og_brawler::Result<u8> {
+        match op {
+            LocalPlayerOp::Join => Peer::local_player_join(self),
+            LocalPlayerOp::Leave => Peer::local_player_leave(self),
+        }
+    }
+
     fn set_scripted_input(
         &mut self,
         local_index: u8,
@@ -291,19 +370,78 @@ impl FrameDoor for Peer {
     fn counters(&self) -> og_brawler::Result<Counters> {
         Peer::counters(self)
     }
+
+    fn local_players(&self) -> og_brawler::Result<Vec<LocalPlayer>> {
+        Peer::local_players(self)
+    }
+}
+
+fn send_requests<P: FrameDoor>(peer: &mut P, requests: &[LocalPlayerOp]) {
+    for &op in requests {
+        match peer.local_player_request(op) {
+            Ok(local_index) => log::info!(
+                target: LOG_TARGET,
+                "[OgBevy.LocalPlayer] request op={op:?} index={local_index}"
+            ),
+            Err(error) => log::warn!(
+                target: LOG_TARGET,
+                "[OgBevy.LocalPlayer] request op={op:?} not sent: {error}"
+            ),
+        }
+    }
+}
+
+fn refresh_local_players<P: FrameDoor>(
+    peer: &P,
+    status: &mut PeerStatus,
+    local_players: &mut LocalPlayers,
+) {
+    let players = match peer.local_players() {
+        Ok(players) => players,
+        Err(error) => {
+            status.fail(error, "local_players");
+            return;
+        }
+    };
+    for player in &players {
+        if local_players.get(player.local_index) == Some(player) {
+            continue;
+        }
+        log::info!(
+            target: LOG_TARGET,
+            "[OgBevy.LocalPlayer] index={} state={:?} sim_id={} refusal={} serial={}",
+            player.local_index,
+            player.state,
+            player.sim_id.unwrap_or(0),
+            player
+                .last_refusal
+                .map_or_else(|| "none".to_owned(), |refusal| format!("{refusal:?}")),
+            player.refusal_serial
+        );
+    }
+    local_players.players = players;
 }
 
 fn drive<P: FrameDoor>(
     peer: &mut P,
-    frame_delta: Duration,
-    inputs: &LocalScriptedInputs,
+    frame: &Frame<'_>,
     status: &mut PeerStatus,
+    local_players: &mut LocalPlayers,
 ) {
     if !matches!(status.phase, Phase::Opened | Phase::Started) {
+        if !frame.requests.is_empty() {
+            log::warn!(
+                target: LOG_TARGET,
+                "[OgBevy.LocalPlayer] {} request(s) not sent: the peer is {:?}",
+                frame.requests.len(),
+                status.phase
+            );
+        }
         return;
     }
+    send_requests(peer, frame.requests);
     if status.started() && status.role == Role::Client {
-        for (local_index, input) in (0u8..).zip(inputs.players.iter()) {
+        for (local_index, input) in (0u8..).zip(frame.inputs.players.iter()) {
             if let Some(input) = input
                 && let Err(error) = peer.set_scripted_input(local_index, input)
             {
@@ -311,7 +449,7 @@ fn drive<P: FrameDoor>(
             }
         }
     }
-    if let Err(error) = peer.frame(frame_delta) {
+    if let Err(error) = peer.frame(frame.delta) {
         status.fail(error, "frame");
         return;
     }
@@ -338,6 +476,9 @@ fn drive<P: FrameDoor>(
             status.own_sim_id.unwrap_or(0)
         );
     }
+    if status.role == Role::Client {
+        refresh_local_players(peer, status, local_players);
+    }
 }
 
 fn present_brawlers(
@@ -362,43 +503,7 @@ fn present_brawlers(
         status.fail(error, "brawlers");
         return;
     }
-    let gone: Vec<u32> = entities
-        .by_sim_id
-        .keys()
-        .copied()
-        .filter(|sim_id| !entries.iter().any(|entry| entry.sim_id == *sim_id))
-        .collect();
-    for sim_id in gone {
-        if let Some(entity) = entities.by_sim_id.remove(&sim_id) {
-            commands.entity(entity).despawn();
-            log::info!(target: LOG_TARGET, "[OgBevy.Brawler] despawned sim_id={sim_id}");
-        }
-    }
-    for entry in entries.iter() {
-        if entities.by_sim_id.contains_key(&entry.sim_id) {
-            continue;
-        }
-        let entity = commands
-            .spawn((
-                Brawler {
-                    sim_id: entry.sim_id,
-                    local_index: entry.local_index,
-                    is_local: entry.is_local,
-                },
-                BrawlerPose::default(),
-            ))
-            .id();
-        entities.by_sim_id.insert(entry.sim_id, entity);
-        log::info!(
-            target: LOG_TARGET,
-            "[OgBevy.Brawler] spawned sim_id={} local={} local_index={}",
-            entry.sim_id,
-            u8::from(entry.is_local),
-            entry
-                .local_index
-                .map_or_else(|| "none".to_owned(), |index| index.to_string())
-        );
-    }
+    sync_brawlers(&mut commands, &mut entities, entries);
     if let Err(error) = peer.poses_into(pose_list) {
         status.fail(error, "poses");
         return;
@@ -410,6 +515,84 @@ fn present_brawlers(
             *target = BrawlerPose::from(pose);
         }
     }
+}
+
+fn sync_brawlers(
+    commands: &mut Commands,
+    entities: &mut BrawlerEntities,
+    entries: &[BrawlerEntry],
+) {
+    let gone: Vec<u32> = entities
+        .by_sim_id
+        .keys()
+        .copied()
+        .filter(|sim_id| !entries.iter().any(|entry| entry.sim_id == *sim_id))
+        .collect();
+    for sim_id in gone {
+        if let Some(tagged) = entities.by_sim_id.remove(&sim_id) {
+            commands.entity(tagged.entity).despawn();
+            log::info!(target: LOG_TARGET, "[OgBevy.Brawler] despawned sim_id={sim_id}");
+        }
+    }
+    for entry in entries.iter() {
+        if let Some(tagged) = entities.by_sim_id.get_mut(&entry.sim_id) {
+            // ⛔G-01  docs/BevyOgBrawler-guards.md
+            note_listed_otherwise(entry, tagged);
+            continue;
+        }
+        let local_index = local_index_of(entry);
+        let mut spawned = commands.spawn((
+            Brawler {
+                sim_id: entry.sim_id,
+                local_index: entry.local_index,
+                is_local: entry.is_local,
+            },
+            BrawlerPose::default(),
+        ));
+        if let Some(local_index) = local_index {
+            spawned.insert(LocalBrawler { local_index });
+        }
+        entities.by_sim_id.insert(
+            entry.sim_id,
+            Tagged {
+                entity: spawned.id(),
+                local_index,
+                listed_otherwise: false,
+            },
+        );
+        log::info!(
+            target: LOG_TARGET,
+            "[OgBevy.Brawler] spawned sim_id={} local={} local_index={}",
+            entry.sim_id,
+            u8::from(entry.is_local),
+            entry
+                .local_index
+                .map_or_else(|| "none".to_owned(), |index| index.to_string())
+        );
+    }
+}
+
+fn local_index_of(entry: &BrawlerEntry) -> Option<u8> {
+    entry.local_index.filter(|_| entry.is_local)
+}
+
+fn index_text(local_index: Option<u8>) -> String {
+    local_index.map_or_else(|| "none".to_owned(), |index| index.to_string())
+}
+
+fn note_listed_otherwise(entry: &BrawlerEntry, tagged: &mut Tagged) {
+    let listed = local_index_of(entry);
+    if listed == tagged.local_index || tagged.listed_otherwise {
+        return;
+    }
+    tagged.listed_otherwise = true;
+    log::info!(
+        target: LOG_TARGET,
+        "[OgBevy.Brawler] listed sim_id={} local_index={} kept local_index={}",
+        entry.sim_id,
+        index_text(listed),
+        index_text(tagged.local_index)
+    );
 }
 
 fn stop_on_exit(
@@ -456,41 +639,73 @@ fn stop_on_exit(
 
 #[cfg(test)]
 mod tests {
+    use core::cell::RefCell;
+
     use super::*;
 
     struct Recorder {
-        calls: Vec<String>,
+        calls: RefCell<Vec<String>>,
         ready: bool,
         started: bool,
+        role: Role,
+        players: Vec<LocalPlayer>,
     }
 
     impl Recorder {
         fn new(ready: bool) -> Recorder {
             Recorder {
-                calls: Vec::new(),
+                calls: RefCell::new(Vec::new()),
                 ready,
                 started: false,
+                role: Role::Client,
+                players: vec![player(0, LocalPlayerState::Live, Some(1))],
             }
+        }
+
+        fn record(&self, call: String) {
+            self.calls.borrow_mut().push(call);
+        }
+
+        fn take(&self) -> Vec<String> {
+            self.calls.take()
+        }
+    }
+
+    fn player(local_index: u8, state: LocalPlayerState, sim_id: Option<u32>) -> LocalPlayer {
+        LocalPlayer {
+            local_index,
+            state,
+            sim_id,
+            last_refusal: None,
+            refusal_serial: 0,
         }
     }
 
     impl FrameDoor for Recorder {
+        fn local_player_request(&mut self, op: LocalPlayerOp) -> og_brawler::Result<u8> {
+            self.record(format!("request {op:?}"));
+            match op {
+                LocalPlayerOp::Join => Ok(1),
+                LocalPlayerOp::Leave => Err(Error::NoLocalPlayer),
+            }
+        }
+
         fn set_scripted_input(
             &mut self,
             local_index: u8,
             _input: &ScriptedInput,
         ) -> og_brawler::Result<()> {
-            self.calls.push(format!("input {local_index}"));
+            self.record(format!("input {local_index}"));
             Ok(())
         }
 
         fn frame(&mut self, _frame_delta: Duration) -> og_brawler::Result<()> {
-            self.calls.push("frame".to_owned());
+            self.record("frame".to_owned());
             Ok(())
         }
 
         fn start_session(&mut self) -> og_brawler::Result<()> {
-            self.calls.push("start".to_owned());
+            self.record("start".to_owned());
             if self.ready {
                 self.started = true;
                 Ok(())
@@ -501,7 +716,7 @@ mod tests {
 
         fn info(&self) -> og_brawler::Result<PeerInfo> {
             Ok(PeerInfo {
-                role: Role::Client,
+                role: self.role,
                 phase: if self.started {
                     Phase::Started
                 } else {
@@ -516,6 +731,14 @@ mod tests {
 
         fn counters(&self) -> og_brawler::Result<Counters> {
             Ok(Counters::default())
+        }
+
+        fn local_players(&self) -> og_brawler::Result<Vec<LocalPlayer>> {
+            self.record("local_players".to_owned());
+            if self.role == Role::Authority {
+                return Err(Error::WrongRole);
+            }
+            Ok(self.players.clone())
         }
     }
 
@@ -534,6 +757,21 @@ mod tests {
         inputs
     }
 
+    fn run(
+        peer: &mut Recorder,
+        requests: &[LocalPlayerOp],
+        inputs: &LocalScriptedInputs,
+        status: &mut PeerStatus,
+        players: &mut LocalPlayers,
+    ) {
+        let frame = Frame {
+            delta: Duration::from_millis(10),
+            requests,
+            inputs,
+        };
+        drive(peer, &frame, status, players);
+    }
+
     #[test]
     fn a_started_client_posts_every_local_input_before_its_frame_and_starts_nothing() {
         let mut peer = Recorder::new(true);
@@ -542,13 +780,18 @@ mod tests {
             phase: Phase::Started,
             ..opened_client()
         };
-        drive(
+        let mut players = LocalPlayers::default();
+        run(
             &mut peer,
-            Duration::from_millis(10),
+            &[],
             &inputs_for(&[0, 2]),
             &mut status,
+            &mut players,
         );
-        assert_eq!(peer.calls, ["input 0", "input 2", "frame"]);
+        assert_eq!(
+            peer.take(),
+            ["input 0", "input 2", "frame", "local_players"]
+        );
         assert_eq!(status.error, None);
     }
 
@@ -556,47 +799,188 @@ mod tests {
     fn an_opened_client_frames_then_starts_and_posts_no_input_until_started() {
         let mut peer = Recorder::new(false);
         let mut status = opened_client();
+        let mut players = LocalPlayers::default();
         let inputs = inputs_for(&[0]);
-        drive(&mut peer, Duration::from_millis(10), &inputs, &mut status);
-        assert_eq!(peer.calls, ["frame", "start"]);
+        run(&mut peer, &[], &inputs, &mut status, &mut players);
+        assert_eq!(peer.take(), ["frame", "start", "local_players"]);
         assert_eq!(status.phase, Phase::Opened);
         assert_eq!(status.error, None);
 
         peer.ready = true;
-        peer.calls.clear();
-        drive(&mut peer, Duration::from_millis(10), &inputs, &mut status);
-        assert_eq!(peer.calls, ["frame", "start"]);
+        run(&mut peer, &[], &inputs, &mut status, &mut players);
+        assert_eq!(peer.take(), ["frame", "start", "local_players"]);
         assert_eq!(status.phase, Phase::Started);
 
-        peer.calls.clear();
-        drive(&mut peer, Duration::from_millis(10), &inputs, &mut status);
-        assert_eq!(peer.calls, ["input 0", "frame"]);
+        run(&mut peer, &[], &inputs, &mut status, &mut players);
+        assert_eq!(peer.take(), ["input 0", "frame", "local_players"]);
     }
 
     #[test]
     fn an_authority_posts_no_input_and_a_stopped_peer_is_not_driven() {
         let mut peer = Recorder::new(true);
         peer.started = true;
+        peer.role = Role::Authority;
         let mut status = PeerStatus {
             phase: Phase::Started,
             ..PeerStatus::new(Role::Authority)
         };
-        drive(
-            &mut peer,
-            Duration::from_millis(10),
-            &inputs_for(&[0]),
-            &mut status,
-        );
-        assert_eq!(peer.calls, ["frame"]);
+        let mut players = LocalPlayers::default();
+        run(&mut peer, &[], &inputs_for(&[0]), &mut status, &mut players);
+        assert_eq!(peer.take(), ["frame"]);
+        assert_eq!(status.error, None);
+        assert_eq!(players, LocalPlayers::default());
 
-        peer.calls.clear();
         status.phase = Phase::Stopped;
-        drive(
+        run(
             &mut peer,
-            Duration::from_millis(10),
+            &[LocalPlayerOp::Join],
             &inputs_for(&[0]),
             &mut status,
+            &mut players,
         );
-        assert!(peer.calls.is_empty());
+        assert!(peer.take().is_empty());
+    }
+
+    #[test]
+    fn requests_go_out_before_the_frame_and_the_local_players_are_read_after_it() {
+        let mut peer = Recorder::new(true);
+        peer.started = true;
+        let mut status = PeerStatus {
+            phase: Phase::Started,
+            ..opened_client()
+        };
+        let mut players = LocalPlayers::default();
+        run(
+            &mut peer,
+            &[LocalPlayerOp::Join, LocalPlayerOp::Leave],
+            &inputs_for(&[0, 1]),
+            &mut status,
+            &mut players,
+        );
+        assert_eq!(
+            peer.take(),
+            [
+                "request Join",
+                "request Leave",
+                "input 0",
+                "input 1",
+                "frame",
+                "local_players"
+            ]
+        );
+        assert_eq!(status.error, None, "a refused request is not a peer error");
+        assert_eq!(players.live().count(), 1);
+
+        peer.players = vec![
+            player(0, LocalPlayerState::Live, Some(1)),
+            player(1, LocalPlayerState::Live, Some(4)),
+        ];
+        run(&mut peer, &[], &inputs_for(&[]), &mut status, &mut players);
+        assert_eq!(
+            players.get(1),
+            Some(&player(1, LocalPlayerState::Live, Some(4)))
+        );
+        assert_eq!(
+            players
+                .live()
+                .map(|player| player.local_index)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(players.get(2), None);
+    }
+
+    fn entry(sim_id: u32, local_index: Option<u8>) -> BrawlerEntry {
+        BrawlerEntry {
+            sim_id,
+            local_index,
+            is_local: local_index.is_some(),
+        }
+    }
+
+    #[derive(Resource, Default)]
+    struct Listing(Vec<BrawlerEntry>);
+
+    fn sync_from_listing(
+        mut commands: Commands,
+        mut entities: ResMut<BrawlerEntities>,
+        listing: Res<Listing>,
+    ) {
+        sync_brawlers(&mut commands, &mut entities, &listing.0);
+    }
+
+    fn tags(app: &mut App) -> Vec<(u32, bool, Option<u8>, Option<u8>)> {
+        let mut query = app.world_mut().query::<(&Brawler, Option<&LocalBrawler>)>();
+        let mut out: Vec<_> = query
+            .iter(app.world())
+            .map(|(brawler, local)| {
+                (
+                    brawler.sim_id,
+                    brawler.is_local,
+                    brawler.local_index,
+                    local.map(|local| local.local_index),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn an_entity_keeps_the_tags_of_its_spawn_while_the_listing_flickers_until_its_despawn() {
+        let mut app = App::new();
+        app.init_resource::<BrawlerEntities>()
+            .init_resource::<Listing>()
+            .add_systems(Update, sync_from_listing);
+        let listings = [
+            vec![entry(1, Some(0)), entry(4, Some(1)), entry(2, None)],
+            vec![entry(1, Some(0)), entry(4, None), entry(2, None)],
+            vec![entry(1, Some(0)), entry(4, Some(1)), entry(2, Some(3))],
+            vec![entry(1, Some(0)), entry(2, None)],
+        ];
+        let mut seen = Vec::new();
+        for listing in listings {
+            app.world_mut().resource_mut::<Listing>().0 = listing;
+            app.update();
+            seen.push(tags(&mut app));
+        }
+        let spawned = vec![
+            (1, true, Some(0), Some(0)),
+            (2, false, None, None),
+            (4, true, Some(1), Some(1)),
+        ];
+        assert_eq!(seen[0], spawned);
+        assert_eq!(seen[1], spawned, "a remote listing of 4 does not untag it");
+        assert_eq!(seen[2], spawned, "a local listing of 2 does not tag it");
+        assert_eq!(
+            seen[3],
+            vec![(1, true, Some(0), Some(0)), (2, false, None, None)]
+        );
+        let entities = app.world().resource::<BrawlerEntities>();
+        assert!(entities.by_sim_id[&2].listed_otherwise);
+        assert!(!entities.by_sim_id[&1].listed_otherwise);
+    }
+
+    #[test]
+    fn a_listing_that_differs_from_the_spawn_keeps_the_spawn_tag_and_is_noted_once() {
+        let mut tagged = Tagged {
+            entity: Entity::PLACEHOLDER,
+            local_index: Some(1),
+            listed_otherwise: false,
+        };
+        note_listed_otherwise(&entry(4, Some(1)), &mut tagged);
+        assert!(!tagged.listed_otherwise);
+        note_listed_otherwise(&entry(4, None), &mut tagged);
+        assert!(tagged.listed_otherwise);
+        assert_eq!(tagged.local_index, Some(1));
+        assert_eq!(local_index_of(&entry(4, None)), None);
+        assert_eq!(
+            local_index_of(&BrawlerEntry {
+                sim_id: 4,
+                local_index: Some(1),
+                is_local: false,
+            }),
+            None
+        );
     }
 }

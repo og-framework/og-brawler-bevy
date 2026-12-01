@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # bevy_og_brawler — rationale
 
-For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a): the Bevy plugin that owns
-one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate `og-brawler`
-(`OgbCrates-rationale.md`) and adds no C++. There are no guards: the frame-thread rule is the compiler's (§2), and the
-camera lend's rules are its tests' (§7, §8).
+For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55): the
+Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
+`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. One guard, `BevyOgBrawler-guards.md` G-01: an entity's tags are
+its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
 
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
 <!-- lint-external-ref: NonSendMut -- Bevy's mutable non-Send resource parameter (bevy_ecs), not a file of this tree -->
@@ -67,9 +67,9 @@ camera lend's rules are its tests' (§7, §8).
 
 | Set | Schedule | System | What it does |
 |---|---|---|---|
-| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`. |
+| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | Sends this frame's `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave` messages, joins first (§9). While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`, and on a client `local_players()` into `LocalPlayers`. |
 | `OgBrawlerSystems::Lend` | `PreUpdate`, after `Frame` | `lend_host_camera` | While the session runs and the host names a perspective camera: writes `LentCameraPose` into its transform and fov, and writes `SessionEntered` and `SessionLeft` (§8). |
-| `OgBrawlerSystems::Present` | `Update` | `present_brawlers` | Once started: `brawlers_into`; despawns the entity of every sim id that left, spawns one entity per new brawler with `Brawler` and a default `BrawlerPose`; then `poses_into` and writes each pose into its entity's `BrawlerPose`. |
+| `OgBrawlerSystems::Present` | `Update` | `present_brawlers` | Once started: `brawlers_into`; despawns the entity of every sim id that left, spawns one entity per new brawler with `Brawler`, a default `BrawlerPose` and, for a local one, `LocalBrawler`; then `poses_into` and writes each pose into its entity's `BrawlerPose`. |
 | `OgBrawlerSystems::Stop` | `Last` | `stop_on_exit` | On any `AppExit` message, if the peer is opened or started: reads the counters, `stop()`, logs the stop line. |
 
 - **Order in one frame:** an app writes `LocalScriptedInputs` in `First` (or in `PreUpdate` before `Frame`), the peer
@@ -80,8 +80,8 @@ camera lend's rules are its tests' (§7, §8).
 - **New sim ids** are spawned in the order `ogb_peer_brawlers` lists them; an id is never reused by the authority
   (og-brawler's roster), so a despawn followed by a spawn is always a new brawler.
 - **The entities are the plugin's:** `BrawlerEntities` maps sim id to entity. A host adds its own components to them
-  (task 16's transform and model, task 55's local-player marks); it must not despawn them, or the next `Present` pass
-  despawns nothing and the id keeps a dead entity.
+  (task 16's transform and model); it must not despawn them, or the next `Present` pass despawns nothing and the id
+  keeps a dead entity.
 - **`Time<Real>`,** not the default virtual time: the delta is the host's frame period. `Time<Virtual>` can be paused or
   scaled and clamps its delta to 250 ms (`Time::<Virtual>::DEFAULT_MAX_DELTA`). Today the value does not reach the
   step: og-sim-host's Std port drives `SimulationTickDriver` with `timeBase=monotonic` (the `[SimHost.Frame]` line), whose
@@ -109,6 +109,10 @@ checks key on these:
 | `[OgBevy.Peer] session started role=<Role> port=<P> own_sim_id=<N>` | the frame whose `start_session` succeeded; the start-up tags come between `opened` and this line |
 | `[OgBevy.Brawler] spawned sim_id=<N> local=<0/1> local_index=<i/none>` | `Present`, a new brawler |
 | `[OgBevy.Brawler] despawned sim_id=<N>` | `Present`, a brawler left |
+| `[OgBevy.Brawler] listed sim_id=<N> local_index=<i/none> kept local_index=<i/none>` | `Present`, the first frame the listing of a spawned brawler differs from its spawn's tags (§9); not an error |
+| `[OgBevy.LocalPlayer] request op=<Join/Leave> index=<i>` | `Frame`, a request message sent |
+| `[OgBevy.LocalPlayer] request op=<Join/Leave> not sent: <error>` | `Frame`, at `Warn`: the ABI refused the request (`LocalPlayerLimit`, `NoLocalPlayer`, `NotConnected`, `BadState`, `WrongRole`), or the peer is not running; not a status error |
+| `[OgBevy.LocalPlayer] index=<i> state=<State> sim_id=<N> refusal=<Refusal/none> serial=<n>` | `Frame`, a client, each index whose entry changed (all four on the first read) |
 | `[OgBevy.Peer] stopped role=<Role> result=<ok/error> frames=… registered=… refusals=… joined=… left=… stalls=… skips=… hard_resyncs=…` | `Last`, on `AppExit` |
 | `[OgBevy.Error] <call> returned <error>` | §4 |
 | `[OgBevy.CameraLend] entered camera=<entity>` | `Lend`, the lend began (§8) |
@@ -117,24 +121,35 @@ checks key on these:
 
 ## 6. What version 0 leaves for later tasks
 
-- **Input:** only scripted input (`LocalScriptedInputs`, indexed by local player, `MAX_LOCAL_PLAYERS` = 4; the C ABI v0
-  accepts index 0 only). Task 17 adds the controls path (`ogb_peer_set_controls`) beside it.
+- **Input:** only scripted input (`LocalScriptedInputs`, indexed by local player, `MAX_LOCAL_PLAYERS` = 4; since task 54
+  the C ABI takes indices 0 to 3 and drops, and counts, an index whose local player is not live). Task 17 adds the controls path (`ogb_peer_set_controls`) beside it.
 - **Presentation:** `BrawlerPose` holds the f32 local position, the rotation and the f64 world position. Task 16 maps it
   to a `Transform` and a model; the anchor (`Peer::anchor`) is 0 in v0.
-- **Co-op (task 55):** the local-player set and its entity marks.
+- **Co-op:** task 55 added the local-player set, the entity marks and the two request messages (§9). The keys that
+  send the messages, the device rule, the camera's local set and the notice resource are task 57's.
 - **Resim and correction counters:** the C ABI v0 has none (task 4's A5); the scenario reads them from the logs.
 
 ## 7. Tests
 
 **The call order inside `Frame`** (`src/lib.rs`, unit tests). `drive_peer` hands the peer to `drive`, which is generic
-over the private trait `FrameDoor` (`set_scripted_input`, `frame`, `start_session`, `info`, `counters`; `Peer` implements
-it by forwarding). The order is one system's code, invisible to any probe system, so three unit tests drive a recording
-fake and pin the call sequence:
+over the private trait `FrameDoor` (`local_player_request`, `set_scripted_input`, `frame`, `start_session`, `info`,
+`counters`, `local_players`; `Peer` implements it by forwarding). The order is one system's code, invisible to any probe
+system, so four unit tests drive a recording fake and pin the call sequence:
 - `a_started_client_posts_every_local_input_before_its_frame_and_starts_nothing`: inputs at indices 0 and 2 →
-  `input 0`, `input 2`, `frame`.
-- `an_opened_client_frames_then_starts_and_posts_no_input_until_started`: not ready → `frame`, `start`; ready →
-  `frame`, `start`, and the status is `Started`; the next call → `input 0`, `frame`.
-- `an_authority_posts_no_input_and_a_stopped_peer_is_not_driven`: an authority → `frame` only; a stopped peer → no call.
+  `input 0`, `input 2`, `frame`, `local_players`.
+- `an_opened_client_frames_then_starts_and_posts_no_input_until_started`: not ready → `frame`, `start`,
+  `local_players`; ready → the same, and the status is `Started`; the next call → `input 0`, `frame`, `local_players`.
+- `an_authority_posts_no_input_and_a_stopped_peer_is_not_driven`: an authority → `frame` only (no `local_players`: the
+  fake answers `WrongRole`, and the status stays clean); a stopped peer, even with a join request → no call.
+- `requests_go_out_before_the_frame_and_the_local_players_are_read_after_it` (task 55): a join and a leave with inputs
+  at 0 and 1 → `request Join`, `request Leave`, `input 0`, `input 1`, `frame`, `local_players`; the fake refuses the
+  leave (`NoLocalPlayer`) and the status has no error; `LocalPlayers` then holds what the fake lists.
+
+**The spawn-time tags** (`src/lib.rs`, task 55): `an_entity_keeps_the_tags_of_its_spawn_while_the_listing_flickers_until_its_despawn`
+runs `sync_brawlers` in a bare `App` over four listings: 1 local 0, 4 local 1, 2 remote; then 4 listed remote; then 4
+local again and 2 local 3; then 4 gone. Every entity keeps its spawn's `Brawler` and `LocalBrawler` through the second
+and third listings, 4's entity is despawned in the fourth, and the noted flag is set for 2 (listed otherwise) and not for 1.
+`a_listing_that_differs_from_the_spawn_keeps_the_spawn_tag_and_is_noted_once` checks `note_listed_otherwise` alone.
 
 **The schedule placement** (`tests/plugin.rs`, `frame_runs_in_pre_update_present_in_update_and_stop_in_last`): a client
 app joined to an authority on a second thread, with probe systems around the plugin's sets:
@@ -160,6 +175,34 @@ plugin, updated by hand every 10 ms on real loopback UDP:
   reaches the spawn point (3, 1.2, −3) within 0.05 m; 1.5 s of scripted input walking +x moves it more than 0.5 m in x
   and less than 0.05 m in z, with world equal to local; the entity stays the same one. On the authority the same sim id
   was spawned not local with no index, and after the client's exit it is despawned (one join, one leave, no brawler).
+
+**Local co-op** (`tests/local_coop.rs`, task 55), loopback UDP as above, one at a time:
+- `a_second_local_player_joins_walks_on_its_own_input_and_leaves_and_no_entity_changes_its_tags`: an authority app on a
+  second thread with two spawn points, and a client app.
+  - Once the client's player 0 has its `LocalBrawler { 0 }` entity and stands at its spawn point, the test writes
+    `RequestLocalPlayerJoin`. Index 1 goes `Live` with a new sim id, which is the sim id of the entity with
+    `LocalBrawler { 1 }`.
+  - Its pose settles 1 to 2 m from the primary, at rest height. 1.5 s of input at index 1 walking +z moves it more than
+    0.5 m in z, while the primary, given no input, moves less than 0.05 m.
+  - `RequestLocalPlayerLeave` makes index 1 `Absent` and despawns its entity.
+  - Every entity seen after any update kept one set of tags (`Brawler`'s fields and `LocalBrawler`'s index). The
+    joiner's were `local`, index 1, `LocalBrawler { 1 }`, and index 1's states ran `Absent`, `Requested`, `Live`, …,
+    `Absent`.
+  - The authority listed the joiner as remote with no index. There was one join request line, one leave request line
+    and one spawn line `local=1 local_index=1` for it. Neither app has a status error.
+- `a_request_on_an_authority_is_logged_and_is_not_a_peer_error`: a started authority given both messages logs both as
+  `not sent`, keeps no status error and an empty `LocalPlayers`.
+
+**Seen failing (task 55's mutants;** each restored sha256-equal, then the clean suites pass**):**
+
+| Mutant | Fails |
+|---|---|
+| the branch for a spawned brawler retags it from the listing | `an_entity_keeps_the_tags_of_its_spawn_…` |
+| `LocalBrawler` never inserted | `an_entity_keeps_the_tags_of_its_spawn_…` |
+| `local_players` read before the frame | the four call-order tests |
+| the requests dropped | `requests_go_out_before_the_frame_…` |
+| the requests sent after the frame | `requests_go_out_before_the_frame_…` |
+| a refused request is a failure (a panic) | `requests_go_out_before_the_frame_…` |
 
 **The camera lend** (`tests/camera_lend.rs`, task 24a). The host app is `MinimalPlugins`, `CameraLendPlugin`, one
 `Camera3d` with a perspective `Projection`, and two host systems in `Update` that use the camera as the only one. The
@@ -272,3 +315,52 @@ ends. This part is generic: Backlog task 24 wires it to one host, and task 48's 
   (`TransformSystems::Propagate`), after the lend wrote the local transform.
 - A host system in `First` or in `PreUpdate` that must see the current frame's pose orders itself
   `.after(OgBrawlerSystems::Lend)`.
+
+## 9. Local co-op (task 55)
+
+Design §6.6, the headless part. Everything runs on Bevy's main thread: the systems that call the peer take
+`NonSendMut<BrawlerPeer>` (§2).
+
+| Item | Kind | What it is |
+|---|---|---|
+| `LocalPlayers` | resource | `ogb_peer_local_players` as of the last frame: one `LocalPlayer` per index (state, sim id, last refusal, refusal serial), by index. Refreshed in `Frame`, after `frame` and the start, so `Update` systems see this frame's states. Empty on an authority, and on a client until its first frame. `get(i)`, `iter()`, `live()` |
+| `LocalBrawler { local_index }` | component | on a client's local brawler entities, from its spawn to its despawn; the index is 0 to 3 |
+| `RequestLocalPlayerJoin` | message | `Peer::local_player_join`: the lowest index not yet wanted |
+| `RequestLocalPlayerLeave` | message | `Peer::local_player_leave`: the highest wanted index, never 0 |
+
+- **Messages, not observers.** Bevy 0.19's buffered events are `Message`s (`#[derive(Message)]`, `MessageWriter`,
+  `MessageReader`); its `Event` is the observer kind, which runs at the trigger, not in the plugin's system. A host's menu
+  or key system writes a message in any schedule before `PreUpdate`'s `Frame` and the request goes out that frame;
+  one written later goes out in the next frame. `drive_peer` reads every message each frame, also while the peer is
+  missing, so none piles up.
+- **The order inside `Frame`:** requests (all joins, then all leaves), inputs, `frame`, `start_session` until started,
+  `info` and `counters`, then `local_players` on a client. A request is sent before the frame so the frame's og-net
+  service carries it; the states are read after it so they include what the frame took in (§7 pins the order).
+- **A refused request is not a peer error.** The ABI's refusals of a request (`LocalPlayerLimit` at four players,
+  `NoLocalPlayer` with only player 0, `NotConnected`, `BadState`, `WrongRole` on an authority) are logged at `Warn` and
+  leave `PeerStatus::error` empty: a key press must not stop the app. The server's refusals arrive later, as
+  `last_refusal` and `refusal_serial` in `LocalPlayers`.
+- **Input** for index *i* is `LocalScriptedInputs.players[i]`, as before; the C ABI drops and counts input for an index
+  that is not live (`local_inputs_dropped`), so a host may post it before the join is granted.
+
+**The tags are the spawn's (G-01).** `ogb_peer_brawlers` gives a client's brawler `is_local` and `local_index` from the
+C ABI's map of the roster's local entries (`localIndexOf`), which `serviceClientFrame` refreshes after og-sim-host's
+frame. A roster Remove reaches the two in different places: og-sim-host's frame polls the prediction lifecycle's
+`RosterRemoved` outcome and unregisters the brawler, and the map reads the link's roster later in the same frame. If the
+step thread applies the Remove between those two reads, the map has dropped the brawler while the host still lists it,
+and for that frame it is listed with `is_local=0`. Task 54's review flagged this (O3), unverified.
+- **Measured (task 55):** no listing differed from its spawn's tags in 20 runs of the plugin's co-op test, nor in five
+  scenario runs (the `[OgBevy.Brawler] listed` line, §5, counts it). The window is the gap between two calls on the
+  frame thread, so it is rare, but nothing orders the step thread against it.
+- **What is stable** is the first listing: a brawler is listed once it is registered, and `serviceClientFrame` lists the
+  roster before it asks the host to register (`listLocalPlayers`, then `adoptRoster`), so a local brawler's first
+  listing carries its index. `sync_brawlers` tags at the spawn and never again; a later listing that differs is logged
+  once per entity and changes nothing.
+
+**A new local brawler's first poses are at the origin.** A client presents a brawler it has just registered at
+(0, 0.06, 0) and rising, until the authority's first correction moves it, interpolated, to the authority's pose.
+- For the joiner, with the primary already settled, the pose reached the seat (1.5 m beside the primary) after 5 to 10
+  frames in 20 runs of the co-op test (the test prints each run's frame count).
+- The primary does the same before its first correction, which is why the session tests wait for its spawn point.
+- Task 57's director, which counts a local brawler from its first presented pose, would frame the origin for those
+  frames.

@@ -93,6 +93,20 @@ impl PeerConfig {
         self
     }
 
+    /// The most brawlers the authority seats, 1 to 8; a client uses it only in its session-full notice.
+    #[must_use]
+    pub fn max_players(mut self, count: u32) -> PeerConfig {
+        self.raw.max_players = count;
+        self
+    }
+
+    /// The most local players the authority seats per connection, 1 to 4.
+    #[must_use]
+    pub fn max_local_players_per_connection(mut self, count: u32) -> PeerConfig {
+        self.raw.max_local_players_per_connection = count;
+        self
+    }
+
     /// The configured role.
     pub fn role(&self) -> Role {
         Role::from_raw(self.raw.role).unwrap_or(Role::Client)

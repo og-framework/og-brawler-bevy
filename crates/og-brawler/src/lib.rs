@@ -14,7 +14,8 @@ pub use error::{Error, Result};
 pub use log_sink::{LOG_CHANNEL_CAPACITY, LOG_TARGET, drain_log, log_lines_dropped};
 pub use peer::Peer;
 pub use types::{
-    Brawler, Counters, DisconnectReason, LinkState, PeerInfo, Phase, Pose, Role, ScriptedInput,
+    Brawler, Counters, DisconnectReason, LinkState, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp,
+    LocalPlayerRefusal, LocalPlayerState, PeerInfo, Phase, Pose, Role, ScriptedInput,
 };
 
 pub(crate) fn ready() -> Result<()> {

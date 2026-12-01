@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/OgbCrates-rationale.md
 
+use core::ffi::{CStr, c_char};
 use core::marker::PhantomData;
 use core::mem::size_of;
-use core::ptr::{NonNull, null_mut};
+use core::ptr::{NonNull, null, null_mut};
 use std::time::Duration;
 
 use og_brawler_sys as sys;
@@ -13,7 +14,10 @@ use crate::config::PeerConfig;
 use crate::error::{Error, Result, check};
 use crate::log_sink::{drain_log, try_drain};
 use crate::ready;
-use crate::types::{Brawler, Counters, PeerInfo, Phase, Pose, Role, ScriptedInput};
+use crate::types::{
+    Brawler, Counters, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp, PeerInfo, Phase, Pose, Role,
+    ScriptedInput,
+};
 
 /// One og-brawler session peer, owned on the thread that created it; `Drop` stops and destroys it.
 pub struct Peer {
@@ -165,6 +169,100 @@ impl Peer {
             sys::ogb_peer_set_scripted_input(self.raw.as_ptr(), u32::from(local_index), &raw)
         })
     }
+
+    /// Asks the server for the lowest local player index not yet wanted, and returns it.
+    pub fn local_player_join(&mut self) -> Result<u8> {
+        let mut index = 0u8;
+        let status = unsafe { sys::ogb_peer_local_player_join(self.raw.as_ptr(), &mut index) };
+        try_drain();
+        check(status)?;
+        Ok(index)
+    }
+
+    /// Asks the server to remove the highest wanted local player, never player 0, and returns its index.
+    pub fn local_player_leave(&mut self) -> Result<u8> {
+        let mut index = 0u8;
+        let status = unsafe { sys::ogb_peer_local_player_leave(self.raw.as_ptr(), &mut index) };
+        try_drain();
+        check(status)?;
+        Ok(index)
+    }
+
+    /// Asks the server to join or leave local player `local_index`.
+    pub fn local_player_request(&mut self, op: LocalPlayerOp, local_index: u8) -> Result<()> {
+        let status =
+            unsafe { sys::ogb_peer_local_player_request(self.raw.as_ptr(), op.raw(), local_index) };
+        try_drain();
+        check(status)
+    }
+
+    /// The client's local players, one per index.
+    pub fn local_players(&self) -> Result<Vec<LocalPlayer>> {
+        let mut raw = [sys::ogb_local_player::default(); LOCAL_PLAYER_SLOTS];
+        let mut count = 0u32;
+        check(unsafe {
+            sys::ogb_peer_local_players(
+                self.raw.as_ptr(),
+                raw.as_mut_ptr(),
+                element_size::<sys::ogb_local_player>(),
+                &mut count,
+            )
+        })?;
+        Ok((0u8..)
+            .zip(
+                raw.iter()
+                    .take(count.min(LOCAL_PLAYER_SLOTS as u32) as usize),
+            )
+            .map(|(index, player)| LocalPlayer::from_raw(index, player))
+            .collect())
+    }
+
+    /// The local-player notice to show now, if any.
+    pub fn local_player_notice(&self) -> Result<Option<String>> {
+        let peer = self.raw.as_ptr();
+        read_notice(|out, capacity, length| unsafe {
+            sys::ogb_peer_local_player_notice(peer, out, capacity, length)
+        })
+    }
+
+    /// The key names og-brawler binds to adding and removing a local player.
+    pub fn local_coop_key_names() -> Result<LocalCoopKeyNames> {
+        ready()?;
+        let mut add = null();
+        let mut remove = null();
+        check(unsafe { sys::ogb_local_coop_key_names(&mut add, &mut remove) })?;
+        let name = |pointer: *const c_char| -> Result<&'static str> {
+            if pointer.is_null() {
+                return Err(Error::InvalidArgument);
+            }
+            unsafe { CStr::from_ptr(pointer) }
+                .to_str()
+                .map_err(|_| Error::InvalidArgument)
+        };
+        Ok(LocalCoopKeyNames {
+            add: name(add)?,
+            remove: name(remove)?,
+        })
+    }
+}
+
+const LOCAL_PLAYER_SLOTS: usize = 8;
+
+fn read_notice(
+    mut call: impl FnMut(*mut c_char, u32, *mut u32) -> sys::ogb_status,
+) -> Result<Option<String>> {
+    let mut length = 0u32;
+    check(call(null_mut(), 0, &mut length))?;
+    if length == 0 {
+        return Ok(None);
+    }
+    let mut buffer = vec![0 as c_char; length as usize + 1];
+    check(call(buffer.as_mut_ptr(), length + 1, &mut length))?;
+    if length == 0 {
+        return Ok(None);
+    }
+    let text = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+    Ok(Some(text.to_string_lossy().into_owned()))
 }
 
 fn read_list<T: Default + Copy>(
@@ -220,6 +318,30 @@ mod tests {
         .unwrap();
         assert_eq!(capacities, [sys::OGB_MAX_BRAWLERS, TOTAL]);
         assert_eq!(list, (100..100 + TOTAL).collect::<Vec<_>>());
+    }
+
+    fn fake_notice(lengths: &[u32], text: &str) -> Result<Option<String>> {
+        let mut calls = lengths.iter();
+        read_notice(|out, capacity, length| {
+            let now = *calls.next().unwrap();
+            unsafe { *length = now };
+            if capacity > 0 {
+                let bytes = &text.as_bytes()[..(now as usize).min(capacity as usize - 1)];
+                let out = unsafe { core::slice::from_raw_parts_mut(out, capacity as usize) };
+                for (slot, byte) in out.iter_mut().zip(bytes) {
+                    *slot = *byte as c_char;
+                }
+                out[bytes.len()] = 0;
+            }
+            sys::OGB_OK as sys::ogb_status
+        })
+    }
+
+    #[test]
+    fn a_notice_that_expires_between_its_two_calls_is_none() {
+        assert_eq!(fake_notice(&[5, 0], "hello"), Ok(None));
+        assert_eq!(fake_notice(&[0], ""), Ok(None));
+        assert_eq!(fake_notice(&[5, 5], "hello"), Ok(Some("hello".to_owned())));
     }
 
     #[test]

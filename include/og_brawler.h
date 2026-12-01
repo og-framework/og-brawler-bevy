@@ -63,6 +63,23 @@ typedef int32_t ogb_status;
 #define OGB_POSE_APPLIED 1u
 #define OGB_POSE_HAS_ROTATION 2u
 
+#define OGB_LOCAL_PLAYER_ABSENT 0u
+#define OGB_LOCAL_PLAYER_REQUESTED 1u
+#define OGB_LOCAL_PLAYER_LIVE 2u
+#define OGB_LOCAL_PLAYER_LEAVING 3u
+
+#define OGB_LOCAL_PLAYER_JOIN 1u
+#define OGB_LOCAL_PLAYER_LEAVE 2u
+
+#define OGB_REFUSAL_NONE 0u
+#define OGB_REFUSAL_NOT_SUPPORTED 1u
+#define OGB_REFUSAL_INDEX_OUT_OF_RANGE 2u
+#define OGB_REFUSAL_ALREADY_SEATED 3u
+#define OGB_REFUSAL_NOT_SEATED 4u
+#define OGB_REFUSAL_SESSION_FULL 5u
+#define OGB_REFUSAL_PRIMARY_STAYS 6u
+#define OGB_REFUSAL_SPAWN_FAILED 8u
+
 typedef struct ogb_peer ogb_peer;
 
 typedef void (*ogb_log_fn)(void* ctx, uint32_t level, const char* line);
@@ -117,6 +134,12 @@ typedef struct ogb_counters
 	uint32_t clock_skips;
 	uint32_t clock_hard_resyncs;
 	uint32_t reserved0;
+	uint32_t local_player_requests;
+	uint32_t local_player_refusals;
+	uint32_t local_player_refusals_dropped;
+	uint32_t local_inputs_dropped;
+	uint32_t seats_free;
+	uint32_t reserved1;
 } ogb_counters;
 
 typedef struct ogb_brawler
@@ -206,7 +229,7 @@ typedef struct ogb_local_player
 
 OGB_ABI_ASSERT(sizeof(ogb_peer_config) == 204u && OGB_ALIGNOF(ogb_peer_config) == 4u, "ogb_peer_config is 204 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_peer_info) == 32u && OGB_ALIGNOF(ogb_peer_info) == 4u, "ogb_peer_info is 32 bytes, aligned to 4");
-OGB_ABI_ASSERT(sizeof(ogb_counters) == 56u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 56 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_counters) == 80u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 80 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_brawler) == 8u && OGB_ALIGNOF(ogb_brawler) == 4u, "ogb_brawler is 8 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_pose) == 64u && OGB_ALIGNOF(ogb_pose) == 8u, "ogb_pose is 64 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_scripted_input) == 48u && OGB_ALIGNOF(ogb_scripted_input) == 4u,

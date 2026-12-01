@@ -24,6 +24,10 @@ Later phases extend version 0; they do not break it:
   (`ogb_brawler` 8, `ogb_pose` 64, `ogb_local_player` 16). The caller passes the `sizeof` it was compiled with, which is its
   array's stride. A later library that appends fields to an element accepts every older element size and writes that
   version's elements at that stride, so a version 0 caller's array is never overrun.
+- **`ogb_counters` grew inside version 0** (task 54): five local-player counters and `reserved1` were appended after
+  `reserved0`, so it is 80 bytes. `ogb_peer_counters` accepts both sizes. With `struct_size` 80 it fills every field. With
+  56, the B1 gate's layout, it fills only those 56 bytes and writes 56 into `struct_size`. A `static_assert` pins the
+  first appended field at byte 56 (`kCountersBeforeLocalPlayersBytes`). Any other size is `OGB_BAD_SIZE`.
 - **The handle is opaque** (`ogb_peer`), and every function returns an `ogb_status` (`int32_t`), except the three
   process-wide ones that cannot fail (`ogb_abi_version`, `ogb_backend_token`, `ogb_set_log_sink`).
 - The header is plain C (`stdint.h`, `extern "C"`), so it serves Rust today and any later caller (Godot GDExtension, C#).
@@ -33,16 +37,18 @@ Later phases extend version 0; they do not break it:
 | Status | When |
 |---|---|
 | `OGB_OK` (0) | done |
-| `OGB_INVALID_ARGUMENT` | a null pointer where one is needed, a null output array with a capacity above 0, a value out of range or not finite, a reserved field that is not 0 |
+| `OGB_INVALID_ARGUMENT` | a null pointer where one is needed, a null output array with a capacity above 0, a value out of range or not finite (a co-op config field included, §5), a reserved field that is not 0, a local-player op that is neither join nor leave |
 | `OGB_BAD_SIZE`, `OGB_BAD_VERSION` | a struct's `struct_size` or `abi_version` is not version 0's; a list's `element_size` is not its element's version 0 `sizeof` (`OGB_BAD_SIZE`) |
 | `OGB_WRONG_THREAD` | a peer function called on a thread other than the peer's frame thread (§4) |
 | `OGB_BAD_STATE` | a call out of the lifecycle's order (§4) |
 | `OGB_ALREADY_STARTED` | a second `ogb_peer_start_session` on one peer, also after a stop (G-04) |
 | `OGB_NOT_READY` | a client has no roster entry of its own yet: `ogb_peer_start_session` and `ogb_peer_set_scripted_input` wait for it; frame and retry. A client the server refused never gets one and returns `OGB_NOT_READY` forever: read `link_state` and `disconnect_reason` (`ogb_peer_info_get`) to tell a refusal from a wait |
 | `OGB_WRONG_ROLE` | input on the authority (G-05), or a client-only call on the authority |
-| `OGB_OPEN_FAILED` | `ogb_peer_open` could not bind the socket |
-| `OGB_NOT_IMPLEMENTED` | a reserved function (§8), or a reserved co-op config field set to anything but its default |
-| `OGB_LOCAL_PLAYER_LIMIT`, `OGB_NOT_CONNECTED`, `OGB_NO_LOCAL_PLAYER` | reserved for local co-op (tasks 49–55); version 0 never returns them |
+| `OGB_OPEN_FAILED` | `ogb_peer_open`: og-net's endpoint did not start (the socket could not be bound) |
+| `OGB_NOT_IMPLEMENTED` | a reserved function (§8) |
+| `OGB_LOCAL_PLAYER_LIMIT` | `ogb_peer_local_player_join` on a client whose four local players are all wanted (§11); nothing is sent, the limit notice is shown |
+| `OGB_NOT_CONNECTED` | a local-player request while the client's link is not connected, or when the link has no server connection to send it on (§11) |
+| `OGB_NO_LOCAL_PLAYER` | `ogb_peer_local_player_leave` when only player 0 is wanted (§11) |
 
 ## 3. The functions
 
@@ -53,19 +59,20 @@ Later phases extend version 0; they do not break it:
 | `ogb_set_log_sink(fn, ctx)` | process-wide, callable from any thread (§7) | — |
 | `ogb_peer_config_init(config, role)` | fills version 0's defaults (§5) | `OGB_INVALID_ARGUMENT` (null, a role that is neither `OGB_ROLE_AUTHORITY` nor `OGB_ROLE_CLIENT`) |
 | `ogb_peer_config_identity(config, out[32])` | the world identity `ogb_peer_create` would give og-net (§5) | the config checks below; `OGB_INVALID_ARGUMENT` for a null output |
-| `ogb_peer_create(config, &peer)` | validates the config, builds the peer; the calling thread becomes its frame thread; `*peer` is null on any refusal | `OGB_INVALID_ARGUMENT`, `OGB_BAD_SIZE`, `OGB_BAD_VERSION`, `OGB_NOT_IMPLEMENTED` (§5) |
-| `ogb_peer_open(peer)` | binds the socket; a client connects | `OGB_BAD_STATE` unless just created; `OGB_OPEN_FAILED` |
+| `ogb_peer_create(config, &peer)` | validates the config, builds the peer; the calling thread becomes its frame thread; `*peer` is null on any refusal | `OGB_INVALID_ARGUMENT`, `OGB_BAD_SIZE`, `OGB_BAD_VERSION` (§5) |
+| `ogb_peer_open(peer)` | binds the socket; a client connects | `OGB_BAD_STATE` unless just created; `OGB_OPEN_FAILED` (the peer stays created) |
 | `ogb_peer_start_session(peer)` | starts the session; a client also queues its own brawler | `OGB_BAD_STATE` before open; `OGB_ALREADY_STARTED`; `OGB_NOT_READY` (client) |
 | `ogb_peer_frame(peer, dt)` | one frame (§6) | `OGB_INVALID_ARGUMENT` (dt negative or not finite); `OGB_BAD_STATE` unless opened or started |
 | `ogb_peer_stop(peer)` | closes the link and stops the session | `OGB_BAD_STATE` unless opened or started |
 | `ogb_peer_destroy(peer)` | stops the peer if it runs, then frees it | `OGB_INVALID_ARGUMENT`, `OGB_WRONG_THREAD` (the peer is then not freed) |
 | `ogb_peer_info_get(peer, info)` | role, phase, link state and disconnect reason, the bound port, the own sim id (0 until known) | prefix checks |
-| `ogb_peer_counters(peer, counters)` | frames, registered brawlers, registration refusals, connections joined and left (authority), the prediction and authority ticks and the clock's stalls, skips and hard resyncs (from the display snapshot, once started) | prefix checks |
-| `ogb_peer_brawlers(peer, out, element_size, capacity, &count)` | the registered brawlers `{sim_id, local_index, is_local}`; `count` is the total, at most `capacity` are written; `local_index` is 0 for the client's own brawler and `OGB_NO_LOCAL_INDEX` otherwise | `OGB_INVALID_ARGUMENT` (null `count`, null `out` with a capacity); `OGB_BAD_SIZE` (`element_size` is not `sizeof(ogb_brawler)`, §1) |
+| `ogb_peer_counters(peer, counters)` | frames, registered brawlers, registration refusals, connections joined and left (authority: og-net's connection events), the prediction and authority ticks and the clock's stalls, skips and hard resyncs (from the display snapshot, once started), and the local-player counters (§11) | prefix checks; `struct_size` 80 or 56 (§1) |
+| `ogb_peer_brawlers(peer, out, element_size, capacity, &count)` | the registered brawlers `{sim_id, local_index, is_local}`; `count` is the total, at most `capacity` are written; on a client, `local_index` is the roster's index for a brawler the roster lists as this client's (0 for its own brawler until the roster is read), `OGB_NO_LOCAL_INDEX` otherwise and always on the authority | `OGB_INVALID_ARGUMENT` (null `count`, null `out` with a capacity); `OGB_BAD_SIZE` (`element_size` is not `sizeof(ogb_brawler)`, §1) |
 | `ogb_peer_poses(peer, out, element_size, capacity, &count)` | the presenter's poses `{sim_id, flags, local f32[3], rotation f32[4] (x, y, z, w), world f64[3]}`; `OGB_POSE_APPLIED` once the presenter wrote it, `OGB_POSE_HAS_ROTATION` when it carries one (identity otherwise); `world = anchor + local` | as `ogb_peer_brawlers`; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose)` |
 | `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres; 0 in version 0 (design §14.1; task 13 moves it) | `OGB_INVALID_ARGUMENT` |
-| `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of the client's own brawler, posted to its mailbox for the next steps | `OGB_INVALID_ARGUMENT` (index not 0, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` |
+| `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of local player `local_index`'s brawler, posted to its mailbox for the next steps: index 0 is the client's own brawler; an index of 1 to 3 posts to its brawler while it is `OGB_LOCAL_PLAYER_LIVE`, and is otherwise dropped, counted in `local_inputs_dropped` and answered `OGB_OK` | `OGB_INVALID_ARGUMENT` (index 4 or more, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` (index 0 before the own sim id is known) |
 | `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `OGB_NOT_IMPLEMENTED` |
+| the six local-player functions | §11 | §11 |
 
 Every peer function checks, in this order: the handle (`OGB_INVALID_ARGUMENT` for null), the thread (`OGB_WRONG_THREAD`, G-03),
 its pointers, a struct prefix or an element size (`OGB_BAD_SIZE`, `OGB_BAD_VERSION`), its values, the role (`OGB_WRONG_ROLE`), the
@@ -88,10 +95,10 @@ checked all the same.
 - **A client waits for its roster entry.** `ogb_peer_start_session` on a client returns `OGB_NOT_READY` until the server's
   roster names a local entry and the client holds a clock sample. The caller frames and retries. This is the order og-sim-
   session's headless scenario follows, and `StdSessionHost::startSession` checks that og-net's I/O thread runs.
-- **`ogb_peer_open` probes the bind first.** og-sim-host's `StdSessionHost::open` aborts through an `OG_CHECK` when og-net's
-  endpoint does not start. The ABI binds a scratch socket with the same address and port, closes it, and returns
-  `OGB_OPEN_FAILED` if that bind fails, so a port in use is a status, not an abort. A bind that fails between the probe and
-  the real one still aborts; a product change that makes `open` return a result would remove the probe.
+- **`ogb_peer_open` reads `StdSessionHost::open`'s result.** Since og-brawler-bevy task 51b, `open` returns a
+  `[[nodiscard]] bool` instead of aborting through an `OG_CHECK` when og-net's endpoint does not start, and logs
+  `[Error][SimHost.Open]`. The ABI returns `OGB_OPEN_FAILED` for `false` and the peer stays created. Task 4's scratch-socket
+  probe, which bound the same address and port first, was removed with task 54.
 
 ## 5. The config and the world identity
 
@@ -103,18 +110,23 @@ checked all the same.
   blocking the six mapped categories;
 - `spawn_point_count` (0 to 8) and `spawn_points`: the ring-out spawn placements, for **every** peer (merge M-3);
 - `has_kill_plane` (0 or 1) and `kill_plane_height`, the ring-out kill plane override;
-- three co-op fields reserved for tasks 49–55 (`max_players`, `max_local_players_per_connection`,
-  `seat_primary_on_connect`, co-op design §6.5, without the rate limit): 0 or the shipped default (8, 4, 1) is accepted,
-  anything else is `OGB_NOT_IMPLEMENTED`; version 0 is one local player per client.
+- three co-op fields (co-op design §6.5, without the rate limit; §11): `max_players` (1 to 8), the session's seats;
+  `max_local_players_per_connection` (1 to 4), the indices a connection may hold; `seat_primary_on_connect` (0 or 1),
+  whether the server seats index 0 when a connection attaches. Any other value is `OGB_INVALID_ARGUMENT`. They are the
+  authority's admission rules, not the world's, so they are not in the world identity, and an authority and its clients may
+  differ in them. On a client only `max_players` has an effect: the number in its session-full notice.
 
 `ogb_peer_config_init` gives: the role, `bind_port` 7777 for an authority and 0 for a client, `server_port` 7777 at
 127.0.0.1, a zero seed, a 30 × 1 × 30 m floor with its top at height 0 (half extents 15, 0.5, 15 at (0, −0.5, 0)), no spawn
-points (the authored eight stay) and no kill-plane override (−5 m stays).
+points (the authored eight stay), no kill-plane override (−5 m stays), and the co-op fields 8, 4 and 1 (og-brawler's
+`hardPlayerCeiling` and `maxLocalPlayersPerClient`, each pinned to the header's `OGB_MAX_BRAWLERS` and
+`OGB_MAX_LOCAL_PLAYERS` by a `static_assert`).
 
 **The game config.** `ogb_peer_create` builds `StdSessionHost<BrawlerBevyTraits>(backend, endpointConfig, gameConfig)`.
 The game config is og-brawler's `BrawlerStdGameConfig`: the spawn points as placements named `spawn_00` … `spawn_07` in
-config order (two digits, so the roster's name sort keeps the author's order; std-game design Q11), and the kill plane as
-`killPlaneHeight`. The game's `beforeWorldBuild` seeds the spawn table and writes the kill plane on every role. The ABI never
+config order (two digits, so the roster's name sort keeps the author's order; std-game design Q11), the kill plane as
+`killPlaneHeight`, and `maxPlayers` and `maxLocalPerConnection` from the co-op fields, the same two numbers the seat desk
+gets (§11). The game's `beforeWorldBuild` seeds the spawn table and writes the kill plane on every role. The ABI never
 writes the session's static data itself (G-06).
 
 **The world identity** is og-net's 32-byte `buildIdentity` (design D12). og-net's server refuses a client whose identity
@@ -151,19 +163,27 @@ og-brawler-unreal's engine config ships in its `[OGNetcode]` section, as og-sim-
 `ClockDilation=On`, `ClockDilationSetpoint=Common`.
 
 **One frame** (`ogb_peer_frame`):
-- **On the authority**, `admitConnections` first: each connected client gets one brawler with the next sim id, owned by
-  its connection, and a lost connection removes it. Then og-sim-host's frame. The game places a new brawler at its spawn slot's
-  point (`BrawlerStdGame::afterBodiesCreated`): the first free slot, so the first client stands at `spawn_00` and the second
-  at `spawn_01`. `cpp/capi/` writes no placement or slot code (std-game design §4.6); the first placement has no occupancy
+- **On the authority**, og-net's connection events are counted first (`connections_joined`, `connections_left`), then
+  og-sim-host's frame. Its seat desk (og-sim-session's `SessionAuthorityPlayers`, started with the co-op fields, §11) seats
+  each connection's primary player when it attaches (with `seat_primary_on_connect`), and each joiner the client asks for; the game's `seatEntity` gives
+  each seat its sim id. The game places a primary brawler at its spawn slot's point (`BrawlerStdGame::afterBodiesCreated`):
+  the first free slot, so the first client stands at `spawn_00` and the second at `spawn_01`. A joiner stands beside its
+  primary (§11). `cpp/capi/` writes no placement or slot code (std-game design §4.6); the first placement has no occupancy
   preference (D-6).
-- **On a client**, og-sim-host's frame, then the connection events (the link state), then the roster. Before the start the
-  frame only learns the own sim id. After it, every roster entry that is not the client's own and not yet known is
-  registered once the runtime's bind step for it is `Ready`, with no input provider; the own brawler was registered at the
-  start, local, with its input mailbox. A roster removal unregisters through og-sim-host's core.
+- **On a client**, og-sim-host's frame, then `serviceClientFrame`: the connection events (the link state, and the local
+  players' `onConnected` and `onDisconnected`), the server's refusals, and the roster's local entries (§11). Before the
+  start the frame only learns the own sim id: the roster's local entry of index 0 (G-07). After it, `adoptRoster` registers
+  every roster entry not yet known once the runtime's bind step for it is `Ready`: a remote one with no input provider, a
+  local one with its local index and its input mailbox. The own brawler was registered at the start, local, with its
+  input mailbox. A roster removal unregisters through og-sim-host's core.
+- **The roster's two readers.** Before the start the client reads its roster mirror (`client()->roster()`) on the frame
+  thread, as task 4 did; og-sim-net's locked bindings are filled only once a session is attached. After the start it reads
+  the locked bindings through `StdSessionHost::forEachRosterEntry` (`forEachListedEntry`).
 - The stop rule of the backlog did not apply: a client registers every brawler from the roster alone.
 
 **Input.** `ogb_peer_set_scripted_input` posts og-brawler's `SyncedPlayerInput` (the aim, the two attacks, the move stick,
-the world move direction, the triggered action and the flags, field by field) to the own brawler's mailbox. The step reads
+the world move direction, the triggered action and the flags, field by field) to the mailbox of the local player's brawler
+(§3). The step reads
 the newest post, or the neutral input before the first. The authority refuses (G-05).
 
 ## 7. The log sink
@@ -184,12 +204,9 @@ prefix or element size, values, role), then returns `OGB_NOT_IMPLEMENTED`:
 - with the `struct_size` + `abi_version` prefix (design §14): `ogb_peer_present(peer, ogb_present*)`,
   `ogb_humanoid_model(ogb_humanoid_model_data*)`, `ogb_palette(ogb_palette_data*)`,
   `ogb_peer_world_wanted(peer, ogb_world_wanted*)`, `ogb_peer_world_offer(peer, const ogb_world_offer*)`, and
-  `ogb_peer_set_controls`' `ogb_controls`;
-- local co-op (co-op design §6.5), client only (`OGB_WRONG_ROLE` on the authority): `ogb_peer_local_player_join`,
-  `ogb_peer_local_player_leave`, `ogb_peer_local_player_request` (an index of 4 or more is `OGB_INVALID_ARGUMENT`),
-  `ogb_peer_local_players(peer, out[8], element_size, &count)` (`ogb_local_player {state, sim_id, last_refusal,
-  refusal_serial}`, up to 8; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_local_player)`, §1),
-  `ogb_peer_local_player_notice`, and the process-wide `ogb_local_coop_key_names`.
+  `ogb_peer_set_controls`' `ogb_controls`.
+
+Task 4 also reserved the six local-player functions; task 54 implemented them (§11).
 
 The reserved structs hold only their prefix today; their fields are the later tasks' to append.
 
@@ -220,16 +237,122 @@ warning level, as the og libraries do.
 cases: the version, the token and its truncation) and the files in `cpp/capi/tests/`:
 - `OgbHeaderC.c` compiles the header as C11 (an `#error` if `__cplusplus` is defined) with three offsets asserted; the C++
   side asserts the same offsets, and a case calls the C function.
-- `OgbCapiValidationTest.cpp`: the config checks field by field, the identity (each of seed, floor, spawn points and kill
-  plane changes it; ports and unused rows do not), every peer function's refusals, a bound port, and every peer function
-  called from another thread, each list's element size (wrong sizes refused, the version 0 size accepted), and a coverage
-  case that makes one producing call per version 0 status itself, so it passes alone and in any order.
+- `OgbCapiValidationTest.cpp`: the config checks field by field (the co-op fields' ranges included), the identity (each of
+  seed, floor, spawn points and kill plane changes it; ports, unused rows and the co-op fields do not), every peer
+  function's refusals (the six local-player functions on the authority, on a created client and on an opened client
+  that is not connected), a bound port, and every peer function called from another thread, each list's element size
+  (wrong sizes refused, the version 0 size accepted), the counters' two sizes (§1), a connected client's `OGB_NO_LOCAL_PLAYER`
+  and `OGB_LOCAL_PLAYER_LIMIT` with the limit notice, and a coverage case that makes one producing call per status
+  itself, so it passes alone and in any order.
 - `OgbCapiSessionTest.cpp`, over UDP on 127.0.0.1 with ephemeral ports, each peer on its own frame thread
   (`OgbCapiTestKit.h`'s `PeerThread`): an authority alone through create, open, start, 2 s of frames, stop and destroy, with
   its start-up lines through the log sink; the config's kill plane reaching the game (a spawn point at 2 m rejected against
   a 1.5 m plane and its 1 m margin, seen in the seed's log lines); a second start; a client with the authority's world admitted, and one with a
   different spawn point or kill plane refused; two clients, the second started after the first is registered, each
-  brawler's x and z at its spawn point on all three peers within 1e-3 m (measured: 0 m in 22 runs).
+  brawler's x and z at its spawn point on all three peers within 1e-3 m (measured: 0 m in 22 runs). Task 54's co-op
+cases are in §11.
 
 The Rust tests in `og-brawler-sys` check the version and the token through the Rust link (`OgbCrates-rationale.md` §3), and
 the safe crate `og-brawler`'s tests drive this ABI from Rust (`OgbCrates-rationale.md` §8).
+
+## 11. Local co-op (task 54)
+
+A client adds and removes local players through the authority's seat desk. og-sim-host's Std host and og-brawler's
+`BrawlerStdGame` do the host side (og-brawler-bevy task 51b); this ABI configures the desk, feeds each client's
+`LocalPlayerSet` (og-brawler's `BrawlerLocalPlayers.h`) and exposes both.
+
+**The functions** (client only: `OGB_WRONG_ROLE` on the authority; frame thread only, G-03):
+
+| Function | Does | Refuses with |
+|---|---|---|
+| `ogb_peer_local_player_join(peer, &index)` | `LocalPlayerSet::joinIndex`: the lowest index from 1 up that is not wanted. Sends a Join for it, then marks it wanted and `OGB_LOCAL_PLAYER_REQUESTED`, and returns the index | `OGB_INVALID_ARGUMENT` (null `index`), `OGB_BAD_STATE` unless opened or started, `OGB_NOT_CONNECTED`, `OGB_LOCAL_PLAYER_LIMIT` (indices 1 to 3 all wanted: nothing is sent, and the limit notice starts) |
+| `ogb_peer_local_player_leave(peer, &index)` | `LocalPlayerSet::leaveIndex`: the highest wanted index, never 0. Sends a Leave for it, then marks it `OGB_LOCAL_PLAYER_LEAVING`, and returns the index | as join, but `OGB_NO_LOCAL_PLAYER` instead of the limit |
+| `ogb_peer_local_player_request(peer, op, index)` | the explicit form, for a host with its own rule: `OGB_LOCAL_PLAYER_JOIN` or `OGB_LOCAL_PLAYER_LEAVE` for index 0 to 3. Sends it, then marks the set as join and leave do. A Leave of index 0 is answered `PrimaryStays` by a server that seats the primary | `OGB_INVALID_ARGUMENT` (another op, index 4 or more), `OGB_BAD_STATE`, `OGB_NOT_CONNECTED` |
+| `ogb_peer_local_players(peer, out, element_size, &count)` | one `ogb_local_player {state, sim_id, last_refusal, refusal_serial}` per index 0 to 3: `count` is 4, and the rest of the caller's 8-element array is not written. `sim_id` 0 is none; `last_refusal` is an `OGB_REFUSAL_*` value, 0 before the first. Any phase | `OGB_INVALID_ARGUMENT` (null `out` or `count`), `OGB_BAD_SIZE` (§1) |
+| `ogb_peer_local_player_notice(peer, out, capacity, &length)` | the notice to draw now, with `ogb_backend_token`'s copy contract; `length` 0 when there is none. The texts are og-brawler's `localPlayerLimitNoticeText(4)` and `localPlayerSessionFullNoticeText(max_players)`, each shown for `kLocalPlayerLimitNoticeSeconds` (4 s) after its cause, on the steady clock | `OGB_INVALID_ARGUMENT` (null `length`, null `out` with a capacity) |
+| `ogb_local_coop_key_names(&add, &remove)` | process-wide: og-brawler's `kLocalCoopKeyNames`, `Tab` and `End`, as C strings that live as long as the process. A `static_assert` checks that each view ends at its literal's NUL | `OGB_INVALID_ARGUMENT` (a null pointer) |
+
+Each checks in §3's order: the handle, the thread, its pointers, the element size, its values, the role, the phase, the
+connection, then `LocalPlayerSet`'s rule. That is task 4's review note N2's order; the reserved versions checked the role
+right after the pointers. "Connected" is the link state `OGB_LINK_CONNECTED`. A request is sent first and marked in the
+set only once sent: when the link has no server connection the function returns `OGB_NOT_CONNECTED`, logs
+`[Warning][OgbCapi.LocalPlayer] request op=… index=… not sent: no server connection`, and leaves the set unchanged.
+
+**The constants** are og-brawler's values, each pinned by a `static_assert`: `OGB_LOCAL_PLAYER_ABSENT`, `_REQUESTED`,
+`_LIVE` and `_LEAVING` are `brawlerLocalPlayers::State`; `OGB_LOCAL_PLAYER_JOIN` and `_LEAVE` are `Op` (the wire's op bytes);
+`OGB_REFUSAL_NOT_SUPPORTED` to `OGB_REFUSAL_SPAWN_FAILED` are `Refusal` (the wire's reason bytes; 7, the retired `Busy`, is
+unassigned) and `OGB_REFUSAL_NONE` is 0.
+
+**The counters** (appended to `ogb_counters`, §1):
+- `local_player_requests`: the requests this client sent, the re-joins after a reconnect included.
+- `local_player_refusals`: the refusals this client took from its link.
+- `local_player_refusals_dropped`: the link's `localPlayerRefusalsOverflowed()`, the refusals its 16-entry queue dropped
+  while full (task 53's re-review). Each increase logs `[Warning][OgbCapi.LocalPlayer] <n> refusal(s) dropped by the link's
+  full queue, <total> in all`. A dropped Leave refusal can leave an index `Leaving` while its brawler is still listed.
+- `local_inputs_dropped`: scripted inputs for an index of 1 to 3 that was not `OGB_LOCAL_PLAYER_LIVE` (§3).
+- `seats_free`: the desk's `seatsFree()` on a started authority, 0 otherwise.
+
+The first four are a client's; they stay 0 on the authority. The server's own request and refusal counts are og-sim-net's
+`SimNetServerStats`, written on the runner, which the frame thread does not read.
+
+**The client, each frame** (`serviceClientFrame`, after og-sim-host's frame, opened or started):
+1. **The connection events.** `Connected`: `LocalPlayerSet::onConnected` returns the wanted indices of 1 to 3 that are
+   `Absent`, and a Join is sent for each, so wanted players come back after a reconnect. `Disconnected`: `onDisconnected`
+   makes every index `Absent` and keeps what is wanted.
+2. **The refusals.** `takeLocalPlayerRefusals` hands over the link's queue. Each is mapped to og-brawler's enums
+   (`ogbLocalPlayerMap::refusalOf`, `opOf`), logged `[OgbCapi.LocalPlayer] refused op=… index=… reason=…`, and given to
+   `onRefused` with the steady-clock time. og-brawler may not include og-sim-net (co-op design §6.4), so the ABI maps the two
+   enums: one `case` per og-sim-net value, and a `static_assert` per row.
+3. **The roster.** The local entries are listed (sim id and index, §6's two readers). An id listed last frame and gone now
+   goes to `onRosterRemoved`; each listed one to `onRosterLocal`. The map is kept for `ogb_peer_brawlers`' `local_index`.
+4. **The changes.** Each index whose state or sim id changed logs `[OgbCapi.LocalPlayer] index=… state=… simId=…`. Each
+   sent request logs `[OgbCapi.LocalPlayer] request op=… index=…`.
+
+**The authority.** `ogb_peer_start_session` hands og-sim-host the desk config (`deskConfigOf`): `maxPerConnection` is
+`max_local_players_per_connection`, `maxTotal` is `max_players`, and `seatPrimaryOnAttach` is `seat_primary_on_connect`. The
+game config carries the same two numbers (§5), so the desk and `BrawlerSeatPolicy` agree.
+- The Std host builds the desk on an authority only, polls it in each frame before the registration pump, and seats each
+  granted seat through the game's `seatEntity`.
+- `BrawlerStdGame::seatEntity` takes the sim id from `BrawlerSeatPolicy::allocateSimId`. For an index of 1 or more it calls
+  `placeAt` with `joinerPosition`: on a ring of 1.5 m around the primary's latest authority pose. Index 0 stands at its
+  spawn slot (`BrawlerRoster`). The authority logs `[Admission] maxPlayers=… maxLocalPerConnection=… (SessionConstants)`, or
+  `(config)` when a field differs from og-brawler's constant.
+- og-net's admit hook is og-sim-host's `StdAdmission`, installed on every server. It compares the build identity first
+  (`BuildMismatch`), then refuses `ServerFull` when no seat is free. The ABI no longer calls `admitConnections`, the host's
+  path without a desk, which refuses to run beside one.
+
+**Seen failing** (task 54's controls, each restored byte-equal by sha256):
+- **The refusal map, one row swapped** (`IndexOutOfRange` and `AlreadySeated` exchanged): the build stops with C2338 on both
+  rows' `static_assert`s.
+- **The desk's config left empty** (the start given no desk config, the authority on `admitConnections`): the join case
+  fails. Index 1 goes `Absent`, `Requested`, `Absent`, and its `last_refusal` is 1, `NotSupported`.
+- **The handshake refusals with the desk's admit hook** (task 4's review note N1): the two refusal cases of §10 run on a
+  server with a desk, so through `StdAdmission`. In a scratch copy of the tree with `StdAdmission::decide`'s identity
+  compare disabled, both mismatched clients were admitted: link connected, session started, no `BuildMismatch` line. The
+  hook's own guard is G-01 of og-sim-host's `StdSessionHost-guards.md`.
+- **`placeAt`** not called in a scratch copy of `BrawlerStdGame::seatEntity`: the joiner's first authority pose was
+  (−3, 1.9973, 3), its slot's point `spawn_01`, 8.5369 m from its primary, and the case's 2 m bound failed. On the clean tree
+  it is 1.5000 m in every run: the joiner at (4.5, 1.06, −3), its primary at (3, 1.06, −3).
+- **The own brawler as any local entry** (G-07): the join-before-start case's own sim id was 2, the joiner's, against 1.
+
+**The tests** (`OgbCapiSessionTest.cpp`, over UDP on 127.0.0.1, each peer on its own frame thread):
+- **`ALocalPlayerJoinsBesideItsPrimaryOverUdpAndLeaves`:** 100 frames after the own brawler is registered, a join. Index 1
+  goes `Absent`, `Requested`, `Live` (with a sim id other than the own), then, 120 frames after `Live` and a leave,
+  `Leaving` and `Absent`. While live, `ogb_peer_brawlers` lists two local brawlers with indices 0 and 1. After the leave
+  the joiner is no longer listed. Two requests, no refusal. The server's `seats_free` goes 7, 6, 7 (after an optional 8
+  before the client's seat). The joiner's first applied authority pose is within 2 m of its primary's in the same frame.
+  The `[Admission]` line, two grants and the joiner's grant and vacate lines appear.
+- **`AServerWithOneLocalPlayerPerConnectionRefusesAJoinWithIndexOutOfRange`:** the server's
+  `max_local_players_per_connection` is 1. The join returns index 1, which goes `Absent`, `Requested`, `Absent`, with
+  `last_refusal` `OGB_REFUSAL_INDEX_OUT_OF_RANGE` and `refusal_serial` 1. The `(config)` admission line, one grant.
+- **`AClientThatJoinsBeforeItsStartKeepsIndexZeroAsItsOwnBrawler`:** the client joins while opened, both indices go live,
+  then the start takes index 0's sim id as its own.
+- **`RefusalsBeyondTheLinksQueueAreCountedAndWarned`:** 24 Leaves of index 3 in one frame. Every refusal is taken or
+  counted as dropped, at least one is dropped, and the warning is logged. Measured: 16 taken and 8 dropped in 10 of 10
+  runs.
+- In `OgbCapiValidationTest.cpp`, **`AConnectedClientRefusesALeaveWithOnlyThePrimaryAndAFifthLocalPlayerWithTheNotice`:** a
+  leave with only player 0 is `OGB_NO_LOCAL_PLAYER`; three joins return 1, 2 and 3; the fourth is `OGB_LOCAL_PLAYER_LIMIT`,
+  sends nothing, and the notice is the limit text.
+
+The timing assumptions the cases first made and had to drop: a refusal can arrive within one frame of its request, so a
+case records the state right after each call as well; and a server's first frame can already see the primary seated.

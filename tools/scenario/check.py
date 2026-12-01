@@ -193,8 +193,20 @@ def baseline(log):
 
 def main():
     parser = argparse.ArgumentParser(description="Checks a scenario run's logs.")
+    parser.add_argument("scenario", nargs="?", choices=("default", "coop"), default="default",
+                        help="the scenario run.py ran; a run.json that names another is refused")
     parser.add_argument("run_dir")
     args = parser.parse_args()
+    run_json = Path(args.run_dir) / "run.json"
+    recorded = json.loads(run_json.read_text(encoding="utf-8")).get("scenario", "default") if run_json.is_file() \
+        else None
+    if recorded is not None and recorded != args.scenario:
+        print("check.py: %s is a '%s' run; check it with 'check.py %s'" % (args.run_dir, recorded, recorded),
+              file=sys.stderr)
+        return 2
+    if args.scenario == "coop":
+        import coop_check
+        return coop_check.main(args.run_dir)
     checker = Checker(args.run_dir)
     passed = checker.run_checks()
     for name, ok, detail in checker.results:

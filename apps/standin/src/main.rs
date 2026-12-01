@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::prelude::*;
 use bevy_og_brawler::{
-    Brawler, LocalScriptedInputs, OgBrawlerPlugin, OgBrawlerSystems, PeerStatus,
+    Brawler, BrawlerPose, LocalBrawler, LocalScriptedInputs, OgBrawlerPlugin, OgBrawlerSystems,
+    PeerStatus, RequestLocalPlayerJoin, RequestLocalPlayerLeave,
 };
 use og_brawler::{LinkState, PeerConfig, Role};
 
@@ -25,6 +26,7 @@ const LOG_TARGET: &str = "standin";
 const FRAME: Duration = Duration::from_millis(10);
 const SPAWN_RADIUS: f32 = 3.0;
 const SPAWN_HEIGHT: f32 = 1.2;
+const POSE_EVERY_TICKS: u32 = 5;
 
 const EXIT_USAGE: u8 = 2;
 const EXIT_DISCONNECTED: u8 = 6;
@@ -37,6 +39,7 @@ struct ScriptRun {
     next: usize,
     epoch_file: Option<PathBuf>,
     epoch: Option<f64>,
+    pose_tick: Option<u32>,
 }
 
 #[derive(Resource)]
@@ -69,9 +72,16 @@ fn peer_config(args: &Args) -> og_brawler::Result<PeerConfig> {
         }
         Mode::Info => unreachable!("the info mode builds no peer"),
     };
-    Ok(config
+    let mut config = config
         .build_identity_seed(args.seed)
-        .spawn_points(&spawn_points()))
+        .spawn_points(&spawn_points());
+    if let Some(count) = args.max_players {
+        config = config.max_players(count);
+    }
+    if let Some(count) = args.max_local_players {
+        config = config.max_local_players_per_connection(count);
+    }
+    Ok(config)
 }
 
 fn read_epoch(path: &Path) -> Option<f64> {
@@ -87,6 +97,8 @@ fn run_script(
     mut run: ResMut<ScriptRun>,
     status: Res<PeerStatus>,
     mut inputs: ResMut<LocalScriptedInputs>,
+    mut joins: MessageWriter<RequestLocalPlayerJoin>,
+    mut leaves: MessageWriter<RequestLocalPlayerLeave>,
     mut exits: MessageWriter<AppExit>,
 ) {
     if run.epoch.is_none() {
@@ -120,8 +132,51 @@ fn run_script(
                 log::info!(target: LOG_TARGET, "[Standin.Quit] tick={tick}");
                 exits.write(AppExit::Success);
             }
-            command => inputs.players[0] = input_of(command),
+            Command::JoinLocal => {
+                joins.write(RequestLocalPlayerJoin);
+            }
+            Command::LeaveLocal => {
+                leaves.write(RequestLocalPlayerLeave);
+            }
+            command => {
+                if let Some((local_index, input)) = input_of(command) {
+                    inputs.players[usize::from(local_index)] = Some(input);
+                }
+            }
         }
+    }
+}
+
+fn log_poses(
+    mut run: ResMut<ScriptRun>,
+    status: Res<PeerStatus>,
+    brawlers: Query<(&Brawler, &BrawlerPose)>,
+) {
+    if status.role != Role::Authority || !status.started() {
+        return;
+    }
+    let Some(epoch) = run.epoch else {
+        return;
+    };
+    let Some(tick) = tick_at(file_log::unix_seconds() - epoch) else {
+        return;
+    };
+    let bucket = tick - tick % POSE_EVERY_TICKS;
+    if run.pose_tick == Some(bucket) {
+        return;
+    }
+    run.pose_tick = Some(bucket);
+    let mut listed: Vec<_> = brawlers.iter().filter(|(_, pose)| pose.applied).collect();
+    listed.sort_by_key(|(brawler, _)| brawler.sim_id);
+    for (brawler, pose) in listed {
+        log::info!(
+            target: LOG_TARGET,
+            "[Standin.Pose] tick={tick} sim_id={} x={:.4} y={:.4} z={:.4}",
+            brawler.sim_id,
+            pose.world.x,
+            pose.world.y,
+            pose.world.z
+        );
     }
 }
 
@@ -136,7 +191,7 @@ fn exit_with(exits: &mut MessageWriter<AppExit>, watch: &mut Watch, code: u8, ca
 fn watch_peer(
     mut watch: ResMut<Watch>,
     status: Res<PeerStatus>,
-    brawlers: Query<&Brawler>,
+    brawlers: Query<(&Brawler, &LocalBrawler)>,
     mut exits: MessageWriter<AppExit>,
 ) {
     let watch = &mut *watch;
@@ -184,7 +239,7 @@ fn watch_peer(
     }
     if !watch.own_seen
         && status.role == Role::Client
-        && let Some(own) = brawlers.iter().find(|brawler| brawler.is_local)
+        && let Some((own, _)) = brawlers.iter().find(|(_, local)| local.local_index == 0)
     {
         watch.own_seen = true;
         log::info!(target: LOG_TARGET, "[Standin.Own] sim_id={} registered", own.sim_id);
@@ -234,12 +289,15 @@ fn main() -> ExitCode {
     }
     log::info!(
         target: LOG_TARGET,
-        "[Standin.Start] role={} mode={:?} bind={} seed={:02x}{:02x}.. script_steps={} pid={} args={:?}",
+        "[Standin.Start] role={} mode={:?} bind={} seed={:02x}{:02x}.. max_players={} max_local_players={} script_steps={} pid={} args={:?}",
         args.role,
         args.mode,
         args.bind,
         args.seed[0],
         args.seed[1],
+        args.max_players.map_or_else(|| "default".to_owned(), |count| count.to_string()),
+        args.max_local_players
+            .map_or_else(|| "default".to_owned(), |count| count.to_string()),
         script.steps().len(),
         std::process::id(),
         std::env::args().skip(1).collect::<Vec<_>>()
@@ -261,6 +319,7 @@ fn main() -> ExitCode {
             next: 0,
             epoch_file: args.epoch_file.clone(),
             epoch: None,
+            pose_tick: None,
         })
         .insert_resource(Watch {
             launched: Instant::now(),
@@ -270,7 +329,10 @@ fn main() -> ExitCode {
             exiting: false,
         })
         .add_systems(First, run_script)
-        .add_systems(Update, watch_peer.after(OgBrawlerSystems::Present));
+        .add_systems(
+            Update,
+            (watch_peer, log_poses).after(OgBrawlerSystems::Present),
+        );
     let exit = app.run();
     drop(app);
     let code = match exit {

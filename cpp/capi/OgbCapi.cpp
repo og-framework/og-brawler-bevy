@@ -20,6 +20,7 @@
 
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstddef>
@@ -37,10 +38,17 @@
 
 #include "BrawlerBevyTraits.h"
 #include "glm/gtc/matrix_transform.hpp"
+#include "OGBrawler/BrawlerJoinScreen.h"
 #include "OGBrawler/CollisionCategoryConstants.h"
+#include "OGBrawler/LocalPlayers/BrawlerLocalPlayers.h"
+#include "OGBrawler/SessionConstants.h"
+#include "OGBrawler/SimCharacterId.h"
 #include "OGNet/Backend/BsdDatagramBackend.h"
 #include "OGNet/Endpoint/EndpointConfig.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
+#include "OGSimNet/SimNetRoster.h"
 #include "OGSimSession/SessionEngine.h"
+#include "OGSimSession/SessionTypes.h"
 #include "OGSimulation/SimulationFrame.h"
 #include "OGSimulation/StaticGeometry.h"
 #include "OGSimulationJolt/JoltDeterminismFingerprint.h"
@@ -61,6 +69,82 @@ static_assert(sizeof(ogb_peer_config::build_identity_seed) == OGB_WORLD_IDENTITY
 static_assert(OGB_MAX_BRAWLERS == 8u, "a session holds at most 8 brawlers (og-brawler-bevy A26, the user's ruling)");
 static_assert(static_cast<uint32_t>(ognet::DisconnectReason::ServerKeyMismatch) + 1u == OGB_DISCONNECT_SERVER_KEY_MISMATCH,
 	"OGB_DISCONNECT_* is og-net's DisconnectReason plus one, so OGB_DISCONNECT_NONE can be 0");
+static_assert(OGB_MAX_BRAWLERS == static_cast<uint32_t>(og::brawler::session::hardPlayerCeiling),
+	"max_players ranges 1..OGB_MAX_BRAWLERS, og-brawler's hardPlayerCeiling, which BrawlerSeatPolicy checks again");
+static_assert(OGB_MAX_LOCAL_PLAYERS == brawlerLocalPlayers::kLocalPlayerCount
+		&& OGB_MAX_LOCAL_PLAYERS == static_cast<uint32_t>(og::brawler::session::maxLocalPlayersPerClient),
+	"ogb_peer_local_players writes one entry per LocalPlayerSet index, and max_local_players_per_connection ranges "
+	"1..OGB_MAX_LOCAL_PLAYERS, og-brawler's maxLocalPlayersPerClient");
+static_assert(OGB_MAX_LOCAL_PLAYERS <= ogsimnet::kRosterMaxLocalIndex + 1u && OGB_MAX_BRAWLERS <= kMaxSimulatableSlots,
+	"the desk's LocalPlayerAdmissionConfig accepts every max_local_players_per_connection and max_players the ABI accepts");
+static_assert(OGB_LOCAL_PLAYER_ABSENT == static_cast<uint32_t>(brawlerLocalPlayers::State::Absent)
+		&& OGB_LOCAL_PLAYER_REQUESTED == static_cast<uint32_t>(brawlerLocalPlayers::State::Requested)
+		&& OGB_LOCAL_PLAYER_LIVE == static_cast<uint32_t>(brawlerLocalPlayers::State::Live)
+		&& OGB_LOCAL_PLAYER_LEAVING == static_cast<uint32_t>(brawlerLocalPlayers::State::Leaving),
+	"OGB_LOCAL_PLAYER_* states are og-brawler's LocalPlayerSet states, value for value");
+static_assert(OGB_LOCAL_PLAYER_JOIN == static_cast<uint32_t>(brawlerLocalPlayers::Op::Join)
+		&& OGB_LOCAL_PLAYER_LEAVE == static_cast<uint32_t>(brawlerLocalPlayers::Op::Leave),
+	"OGB_LOCAL_PLAYER_JOIN and _LEAVE are og-brawler's Op values, which are the wire's");
+static_assert(OGB_REFUSAL_NOT_SUPPORTED == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::NotSupported)
+		&& OGB_REFUSAL_INDEX_OUT_OF_RANGE == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::IndexOutOfRange)
+		&& OGB_REFUSAL_ALREADY_SEATED == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::AlreadySeated)
+		&& OGB_REFUSAL_NOT_SEATED == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::NotSeated)
+		&& OGB_REFUSAL_SESSION_FULL == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::SessionFull)
+		&& OGB_REFUSAL_PRIMARY_STAYS == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::PrimaryStays)
+		&& OGB_REFUSAL_SPAWN_FAILED == static_cast<uint32_t>(brawlerLocalPlayers::Refusal::SpawnFailed)
+		&& OGB_REFUSAL_NONE == 0u,
+	"OGB_REFUSAL_* are og-brawler's Refusal values, and 0 is no refusal yet");
+static_assert(brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.data()[brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.size()] == '\0'
+		&& brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.data()[brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.size()] == '\0',
+	"ogb_local_coop_key_names hands out og-brawler's two key names as C strings, so each view ends at its literal's NUL");
+
+namespace ogbLocalPlayerMap
+{
+constexpr brawlerLocalPlayers::Refusal refusalOf(ogsimnet::LocalPlayerRefusal reason)
+{
+	switch (reason)
+	{
+	case ogsimnet::LocalPlayerRefusal::NotSupported: return brawlerLocalPlayers::Refusal::NotSupported;
+	case ogsimnet::LocalPlayerRefusal::IndexOutOfRange: return brawlerLocalPlayers::Refusal::IndexOutOfRange;
+	case ogsimnet::LocalPlayerRefusal::AlreadySeated: return brawlerLocalPlayers::Refusal::AlreadySeated;
+	case ogsimnet::LocalPlayerRefusal::NotSeated: return brawlerLocalPlayers::Refusal::NotSeated;
+	case ogsimnet::LocalPlayerRefusal::SessionFull: return brawlerLocalPlayers::Refusal::SessionFull;
+	case ogsimnet::LocalPlayerRefusal::PrimaryStays: return brawlerLocalPlayers::Refusal::PrimaryStays;
+	case ogsimnet::LocalPlayerRefusal::SpawnFailed: return brawlerLocalPlayers::Refusal::SpawnFailed;
+	}
+	return brawlerLocalPlayers::Refusal::NotSupported;
+}
+
+constexpr brawlerLocalPlayers::Op opOf(ogsimnet::LocalPlayerOp op)
+{
+	return op == ogsimnet::LocalPlayerOp::Leave ? brawlerLocalPlayers::Op::Leave : brawlerLocalPlayers::Op::Join;
+}
+
+constexpr ogsimnet::LocalPlayerOp wireOpOf(brawlerLocalPlayers::Op op)
+{
+	return op == brawlerLocalPlayers::Op::Leave ? ogsimnet::LocalPlayerOp::Leave : ogsimnet::LocalPlayerOp::Join;
+}
+
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::NotSupported) == brawlerLocalPlayers::Refusal::NotSupported,
+	"refusalOf maps og-sim-net's NotSupported to og-brawler's NotSupported");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::IndexOutOfRange) == brawlerLocalPlayers::Refusal::IndexOutOfRange,
+	"refusalOf maps og-sim-net's IndexOutOfRange to og-brawler's IndexOutOfRange");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::AlreadySeated) == brawlerLocalPlayers::Refusal::AlreadySeated,
+	"refusalOf maps og-sim-net's AlreadySeated to og-brawler's AlreadySeated");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::NotSeated) == brawlerLocalPlayers::Refusal::NotSeated,
+	"refusalOf maps og-sim-net's NotSeated to og-brawler's NotSeated");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::SessionFull) == brawlerLocalPlayers::Refusal::SessionFull,
+	"refusalOf maps og-sim-net's SessionFull to og-brawler's SessionFull");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::PrimaryStays) == brawlerLocalPlayers::Refusal::PrimaryStays,
+	"refusalOf maps og-sim-net's PrimaryStays to og-brawler's PrimaryStays");
+static_assert(refusalOf(ogsimnet::LocalPlayerRefusal::SpawnFailed) == brawlerLocalPlayers::Refusal::SpawnFailed,
+	"refusalOf maps og-sim-net's SpawnFailed to og-brawler's SpawnFailed");
+static_assert(opOf(ogsimnet::LocalPlayerOp::Join) == brawlerLocalPlayers::Op::Join
+		&& opOf(ogsimnet::LocalPlayerOp::Leave) == brawlerLocalPlayers::Op::Leave
+		&& wireOpOf(brawlerLocalPlayers::Op::Join) == ogsimnet::LocalPlayerOp::Join
+		&& wireOpOf(brawlerLocalPlayers::Op::Leave) == ogsimnet::LocalPlayerOp::Leave,
+	"opOf and wireOpOf map Join to Join and Leave to Leave, both ways");
+} // namespace ogbLocalPlayerMap
 
 namespace
 {
@@ -221,9 +305,19 @@ bool finite3(const float (&values)[3])
 	return std::isfinite(values[0]) && std::isfinite(values[1]) && std::isfinite(values[2]);
 }
 
-bool coopFieldIsDefault(uint32_t value, uint32_t shipped)
+constexpr uint32_t kCountersBeforeLocalPlayersBytes = 56u;
+static_assert(offsetof(ogb_counters, local_player_requests) == kCountersBeforeLocalPlayersBytes,
+	"ogb_peer_counters accepts the 56-byte ogb_counters of the B1 gate, which ends before the local-player counters, and fills "
+	"its fields only");
+
+bool inRange(uint32_t value, uint32_t low, uint32_t high)
 {
-	return value == 0u || value == shipped;
+	return value >= low && value <= high;
+}
+
+double steadySeconds()
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 ogb_status checkPrefix(uint32_t structSize, uint32_t abiVersion, std::size_t expectedSize)
@@ -267,10 +361,9 @@ ogb_status validateConfig(const ogb_peer_config* config)
 		return OGB_INVALID_ARGUMENT;
 	if (config->reserved0 != 0u)
 		return OGB_INVALID_ARGUMENT;
-	if (!coopFieldIsDefault(config->max_players, OGB_MAX_BRAWLERS)
-		|| !coopFieldIsDefault(config->max_local_players_per_connection, OGB_MAX_LOCAL_PLAYERS)
-		|| !coopFieldIsDefault(config->seat_primary_on_connect, 1u))
-		return OGB_NOT_IMPLEMENTED;
+	if (!inRange(config->max_players, 1u, OGB_MAX_BRAWLERS) || !inRange(config->max_local_players_per_connection, 1u, OGB_MAX_LOCAL_PLAYERS)
+		|| config->seat_primary_on_connect > 1u)
+		return OGB_INVALID_ARGUMENT;
 	return OGB_OK;
 }
 
@@ -298,7 +391,18 @@ BrawlerStdGameConfig gameConfigOf(const ogb_peer_config& config)
 	}
 	if (config.has_kill_plane != 0u)
 		gameConfig.killPlaneHeight = config.kill_plane_height;
+	gameConfig.maxPlayers = static_cast<int>(config.max_players);
+	gameConfig.maxLocalPerConnection = static_cast<int>(config.max_local_players_per_connection);
 	return gameConfig;
+}
+
+ogsession::LocalPlayerAdmissionConfig deskConfigOf(const ogb_peer_config& config)
+{
+	ogsession::LocalPlayerAdmissionConfig desk;
+	desk.maxPerConnection = static_cast<uint8_t>(config.max_local_players_per_connection);
+	desk.maxTotal = static_cast<uint8_t>(config.max_players);
+	desk.seatPrimaryOnAttach = config.seat_primary_on_connect != 0u;
+	return desk;
 }
 
 ognet::EndpointConfig endpointConfigOf(const ogb_peer_config& config)
@@ -342,6 +446,12 @@ struct ogb_peer
 	uint64_t                                   frames = 0u;
 	uint32_t                                   joined = 0u;
 	uint32_t                                   left = 0u;
+	brawlerLocalPlayers::LocalPlayerSet        localPlayers;
+	std::map<uint32_t, uint8_t>                localIndexOf;
+	uint32_t                                   requestsSent = 0u;
+	uint32_t                                   refusalsTaken = 0u;
+	uint64_t                                   refusalsDropped = 0u;
+	uint32_t                                   inputsDropped = 0u;
 	StdTraits::StaticData                      prototypeData = StdTraits::makeStaticData();
 	std::unique_ptr<ognet::BsdDatagramBackend> backend;
 	std::optional<Host>                        host;
@@ -370,17 +480,54 @@ void checkMemberOrder()
 		"PeerContext and its endpoint calls the backend until it is destroyed: keep context < backend < host");
 }
 
-const ogsimnet::RosterEntry* ownRosterEntry(ogb_peer& peer)
+template <typename FunctionT>
+void forEachListedEntry(ogb_peer& peer, FunctionT&& function)
 {
+	if (peer.phase == OGB_PHASE_STARTED)
+	{
+		peer.host->forEachRosterEntry(function);
+		return;
+	}
 	auto* const client = peer.host->lanes().client();
 	if (client == nullptr)
-		return nullptr;
+		return;
 	for (const ogsimnet::RosterEntry& entry : client->roster().entries())
+		function(entry);
+}
+
+std::optional<uint32_t> ownSimIdOf(ogb_peer& peer)
+{
+	std::optional<uint32_t> own;
+	forEachListedEntry(peer, [&own](const ogsimnet::RosterEntry& entry)
 	{
-		if (entry.isLocal())
-			return &entry;
+		// ⛔G-07  docs/OgbCapi-guards.md
+		if (entry.localIndex == brawlerLocalPlayers::kPrimaryIndex)
+			own = entry.simId;
+	});
+	return own;
+}
+
+template <typename... ValuesT>
+void logLocalPlayerLine(const char* format, ValuesT... values)
+{
+	char line[192];
+	std::snprintf(line, sizeof(line), format, values...);
+	ogsimhoststd::logLine(line);
+}
+
+bool sendLocalPlayerRequest(ogb_peer& peer, brawlerLocalPlayers::Op op, uint8_t localIndex)
+{
+	const std::string_view opName = brawlerLocalPlayers::opName(op);
+	if (!peer.host->lanes().sendLocalPlayerRequest(ogbLocalPlayerMap::wireOpOf(op), localIndex))
+	{
+		logLocalPlayerLine("[Warning][OgbCapi.LocalPlayer] request op=%.*s index=%u not sent: no server connection",
+			static_cast<int>(opName.size()), opName.data(), static_cast<unsigned>(localIndex));
+		return false;
 	}
-	return nullptr;
+	++peer.requestsSent;
+	logLocalPlayerLine("[OgbCapi.LocalPlayer] request op=%.*s index=%u", static_cast<int>(opName.size()), opName.data(),
+		static_cast<unsigned>(localIndex));
+	return true;
 }
 
 void drainClientConnectionEvents(ogb_peer& peer)
@@ -391,28 +538,102 @@ void drainClientConnectionEvents(ogb_peer& peer)
 		{
 			peer.linkState = OGB_LINK_CONNECTED;
 			peer.disconnectReason = OGB_DISCONNECT_NONE;
+			const brawlerLocalPlayers::IndexList again = peer.localPlayers.onConnected();
+			for (std::size_t index = 0u; index < again.count; ++index)
+				sendLocalPlayerRequest(peer, brawlerLocalPlayers::Op::Join, again.indices[index]);
 		}
 		else if (event.kind == ognet::ConnectionEventKind::Disconnected)
 		{
 			peer.linkState = OGB_LINK_DISCONNECTED;
 			peer.disconnectReason = disconnectReasonOf(event.reason);
+			peer.localPlayers.onDisconnected();
 		}
 	}
 }
 
-void registerRosterEntries(ogb_peer& peer)
+void countAuthorityConnections(ogb_peer& peer)
 {
-	auto* const client = peer.host->lanes().client();
-	if (client == nullptr)
-		return;
-	for (const ogsimnet::RosterEntry& entry : client->roster().entries())
+	for (const ognet::ConnectionEvent& event : peer.host->endpoint().takeConnectionEvents())
 	{
-		const uint32_t simId = entry.simId;
-		if (entry.isLocal() || peer.host->known(simId))
-			continue;
-		if (peer.host->runtime().bindStep(simId, false) == ogsimnet::BindStep::Ready)
-			peer.host->addEntity(Entity{ simId, kInvalidSimConnection, false, StdTraits::makeSimulatable(peer.prototypeData), {} });
+		if (event.kind == ognet::ConnectionEventKind::Connected)
+			++peer.joined;
+		else if (event.kind == ognet::ConnectionEventKind::Disconnected)
+			++peer.left;
 	}
+}
+
+void takeLocalPlayerRefusals(ogb_peer& peer, double now)
+{
+	peer.host->lanes().takeLocalPlayerRefusals([&peer, now](const ogsimnet::LocalPlayerRefused& refused)
+	{
+		++peer.refusalsTaken;
+		const brawlerLocalPlayers::Op op = ogbLocalPlayerMap::opOf(refused.op);
+		const brawlerLocalPlayers::Refusal reason = ogbLocalPlayerMap::refusalOf(refused.reason);
+		const std::string_view opName = brawlerLocalPlayers::opName(op);
+		const std::string_view reasonName = brawlerLocalPlayers::refusalName(reason);
+		logLocalPlayerLine("[OgbCapi.LocalPlayer] refused op=%.*s index=%u reason=%.*s", static_cast<int>(opName.size()), opName.data(),
+			static_cast<unsigned>(refused.localIndex), static_cast<int>(reasonName.size()), reasonName.data());
+		peer.localPlayers.onRefused(op, refused.localIndex, reason, now);
+	});
+	if (auto* const clientHost = peer.host->lanes().clientHost())
+	{
+		const uint64_t dropped = clientHost->localPlayerRefusalsOverflowed();
+		if (dropped > peer.refusalsDropped)
+		{
+			logLocalPlayerLine("[Warning][OgbCapi.LocalPlayer] %llu refusal(s) dropped by the link's full queue, %llu in all",
+				static_cast<unsigned long long>(dropped - peer.refusalsDropped), static_cast<unsigned long long>(dropped));
+			peer.refusalsDropped = dropped;
+		}
+	}
+}
+
+void listLocalPlayers(ogb_peer& peer)
+{
+	std::map<uint32_t, uint8_t> listed;
+	forEachListedEntry(peer, [&listed](const ogsimnet::RosterEntry& entry)
+	{
+		if (entry.isLocal())
+			listed.emplace(entry.simId, entry.localIndex);
+	});
+	for (const auto& [simId, index] : peer.localIndexOf)
+	{
+		if (!listed.contains(simId))
+			peer.localPlayers.onRosterRemoved(static_cast<SimCharacterId>(simId));
+	}
+	for (const auto& [simId, index] : listed)
+		peer.localPlayers.onRosterLocal(index, static_cast<SimCharacterId>(simId));
+	peer.localIndexOf = std::move(listed);
+}
+
+void logLocalPlayerChanges(const std::array<brawlerLocalPlayers::LocalPlayer, brawlerLocalPlayers::kLocalPlayerCount>& before,
+	const brawlerLocalPlayers::LocalPlayerSet& set)
+{
+	for (std::size_t index = 0u; index < before.size(); ++index)
+	{
+		const brawlerLocalPlayers::LocalPlayer& now = set.players()[index];
+		if (now.state == before[index].state && now.simId == before[index].simId)
+			continue;
+		const std::string_view stateName = brawlerLocalPlayers::stateName(now.state);
+		logLocalPlayerLine("[OgbCapi.LocalPlayer] index=%u state=%.*s simId=%u", static_cast<unsigned>(index),
+			static_cast<int>(stateName.size()), stateName.data(), static_cast<unsigned>(now.simId));
+	}
+}
+
+void serviceClientFrame(ogb_peer& peer)
+{
+	const std::array<brawlerLocalPlayers::LocalPlayer, brawlerLocalPlayers::kLocalPlayerCount> before = peer.localPlayers.players();
+	drainClientConnectionEvents(peer);
+	takeLocalPlayerRefusals(peer, steadySeconds());
+	listLocalPlayers(peer);
+	logLocalPlayerChanges(before, peer.localPlayers);
+	if (peer.phase == OGB_PHASE_OPENED)
+	{
+		if (const std::optional<uint32_t> own = ownSimIdOf(peer))
+			peer.ownSimId = *own;
+		return;
+	}
+	peer.host->adoptRoster([&peer](uint32_t) { return StdTraits::makeSimulatable(peer.prototypeData); },
+		[&peer](uint32_t simId) { return peer.host->mailboxProvider(simId); });
 }
 
 void stopHost(ogb_peer& peer)
@@ -424,7 +645,7 @@ void stopHost(ogb_peer& peer)
 
 ogb_status checkLocalIndex(uint32_t localIndex)
 {
-	return localIndex == 0u ? OGB_OK : OGB_INVALID_ARGUMENT;
+	return localIndex < OGB_MAX_LOCAL_PLAYERS ? OGB_OK : OGB_INVALID_ARGUMENT;
 }
 
 ogb_status checkInputRole(const ogb_peer& peer)
@@ -433,9 +654,16 @@ ogb_status checkInputRole(const ogb_peer& peer)
 	return peer.isAuthority() ? OGB_WRONG_ROLE : OGB_OK;
 }
 
-ogb_status reservedClientCall(const ogb_peer& peer)
+ogb_status checkClientRole(const ogb_peer& peer)
 {
-	return peer.isAuthority() ? OGB_WRONG_ROLE : OGB_NOT_IMPLEMENTED;
+	return peer.isAuthority() ? OGB_WRONG_ROLE : OGB_OK;
+}
+
+ogb_status checkRequestable(const ogb_peer& peer)
+{
+	if (peer.phase != OGB_PHASE_OPENED && peer.phase != OGB_PHASE_STARTED)
+		return OGB_BAD_STATE;
+	return peer.linkState == OGB_LINK_CONNECTED ? OGB_OK : OGB_NOT_CONNECTED;
 }
 } // namespace
 
@@ -480,6 +708,9 @@ extern "C" ogb_status ogb_peer_config_init(ogb_peer_config* config, uint32_t rol
 	config->floor_half_extents[1] = 0.5f;
 	config->floor_half_extents[2] = 15.f;
 	config->floor_center[1] = -0.5f;
+	config->max_players = OGB_MAX_BRAWLERS;
+	config->max_local_players_per_connection = OGB_MAX_LOCAL_PLAYERS;
+	config->seat_primary_on_connect = 1u;
 	return OGB_OK;
 }
 
@@ -509,6 +740,7 @@ extern "C" ogb_status ogb_peer_create(const ogb_peer_config* config, ogb_peer** 
 	if (peer == nullptr)
 		return OGB_OPEN_FAILED;
 	peer->config = *config;
+	peer->localPlayers = brawlerLocalPlayers::LocalPlayerSet(static_cast<int>(config->max_players));
 	const ogsimhoststd::PeerScope scope(peer->context);
 	const ognet::Role role = peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client;
 	peer->backend = std::make_unique<ognet::BsdDatagramBackend>(ogsimhoststd::udpBackendOptions(role, *bindAddress));
@@ -531,17 +763,8 @@ extern "C" ogb_status ogb_peer_open(ogb_peer* peer)
 		if (!server.has_value())
 			return OGB_INVALID_ARGUMENT;
 	}
-	{
-		const std::optional<ognet::Address> bindAddress = addressOf(peer->config.bind_address, 0u);
-		ognet::BsdDatagramBackend probe(ogsimhoststd::udpBackendOptions(peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client,
-			*bindAddress));
-		ognet::BindConfig bind;
-		bind.port = peer->config.bind_port;
-		if (!probe.open(bind))
-			return OGB_OPEN_FAILED;
-		probe.close();
-	}
-	peer->host->open(server);
+	if (!peer->host->open(server))
+		return OGB_OPEN_FAILED;
 	peer->phase = OGB_PHASE_OPENED;
 	peer->linkState = peer->isAuthority() ? OGB_LINK_NONE : OGB_LINK_CONNECTING;
 	return OGB_OK;
@@ -559,13 +782,13 @@ extern "C" ogb_status ogb_peer_start_session(ogb_peer* peer)
 	const ogsimhoststd::PeerScope scope(peer->context);
 	if (!peer->isAuthority())
 	{
-		const ogsimnet::RosterEntry* const own = ownRosterEntry(*peer);
-		if (own == nullptr || !peer->host->lanes().client()->heldClockSample().has_value())
+		const std::optional<uint32_t> own = ownSimIdOf(*peer);
+		if (!own.has_value() || !peer->host->lanes().client()->heldClockSample().has_value())
 			return OGB_NOT_READY;
-		peer->ownSimId = own->simId;
+		peer->ownSimId = *own;
 	}
 	// ⛔G-06  docs/OgbCapi-guards.md
-	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config));
+	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config), deskConfigOf(peer->config));
 	if (!peer->isAuthority())
 	{
 		peer->host->addEntity(Entity{ peer->ownSimId, kInvalidSimConnection, true, StdTraits::makeSimulatable(peer->prototypeData),
@@ -585,30 +808,10 @@ extern "C" ogb_status ogb_peer_frame(ogb_peer* peer, double frame_delta_seconds)
 		return OGB_BAD_STATE;
 	const ogsimhoststd::PeerScope scope(peer->context);
 	if (peer->isAuthority())
-	{
-		peer->host->admitConnections([peer](uint32_t) { return StdTraits::makeSimulatable(peer->prototypeData); },
-			[peer](const ogsimhoststd::ConnectionChange& change)
-			{
-				if (change.kind == ogsimhoststd::ConnectionChange::Kind::Joined)
-					++peer->joined;
-				else
-					++peer->left;
-			});
-	}
+		countAuthorityConnections(*peer);
 	peer->host->frame(frame_delta_seconds);
 	if (!peer->isAuthority())
-	{
-		drainClientConnectionEvents(*peer);
-		if (peer->phase == OGB_PHASE_OPENED)
-		{
-			if (const ogsimnet::RosterEntry* const own = ownRosterEntry(*peer))
-				peer->ownSimId = own->simId;
-		}
-		else
-		{
-			registerRosterEntries(*peer);
-		}
-	}
+		serviceClientFrame(*peer);
 	++peer->frames;
 	return OGB_OK;
 }
@@ -670,11 +873,12 @@ extern "C" ogb_status ogb_peer_counters(ogb_peer* peer, ogb_counters* out_counte
 		return entered;
 	if (out_counters == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(out_counters->struct_size, out_counters->abi_version, sizeof(ogb_counters));
-		prefix != OGB_OK)
+	const uint32_t size = out_counters->struct_size == kCountersBeforeLocalPlayersBytes ? kCountersBeforeLocalPlayersBytes
+		: static_cast<uint32_t>(sizeof(ogb_counters));
+	if (const ogb_status prefix = checkPrefix(out_counters->struct_size, out_counters->abi_version, size); prefix != OGB_OK)
 		return prefix;
 	ogb_counters counters{};
-	counters.struct_size = sizeof(ogb_counters);
+	counters.struct_size = size;
 	counters.abi_version = OGB_ABI_VERSION;
 	counters.frames = peer->frames;
 	peer->host->core().forEachRegisteredId([&counters](uint32_t) { ++counters.brawlers_registered; });
@@ -692,7 +896,16 @@ extern "C" ogb_status ogb_peer_counters(ogb_peer* peer, ogb_counters* out_counte
 			counters.clock_hard_resyncs = snapshot->clock.events.hardResyncCount;
 		}
 	}
-	*out_counters = counters;
+	counters.local_player_requests = peer->requestsSent;
+	counters.local_player_refusals = peer->refusalsTaken;
+	counters.local_player_refusals_dropped = static_cast<uint32_t>(peer->refusalsDropped);
+	counters.local_inputs_dropped = peer->inputsDropped;
+	if (peer->isAuthority() && peer->phase == OGB_PHASE_STARTED)
+	{
+		if (const ogsession::SessionAuthorityPlayers* const desk = peer->host->runtime().authorityPlayers())
+			counters.seats_free = desk->seatsFree();
+	}
+	std::memcpy(out_counters, &counters, size);
 	return OGB_OK;
 }
 
@@ -709,9 +922,16 @@ extern "C" ogb_status ogb_peer_brawlers(ogb_peer* peer, ogb_brawler* out, uint32
 	{
 		if (count < capacity)
 		{
-			const bool local = !peer->isAuthority() && simId == peer->ownSimId;
-			out[count] = ogb_brawler{ simId, static_cast<uint8_t>(local ? 0u : OGB_NO_LOCAL_INDEX), static_cast<uint8_t>(local ? 1u : 0u),
-				0u, 0u };
+			uint8_t localIndex = static_cast<uint8_t>(OGB_NO_LOCAL_INDEX);
+			if (!peer->isAuthority())
+			{
+				if (const auto listed = peer->localIndexOf.find(simId); listed != peer->localIndexOf.end())
+					localIndex = listed->second;
+				else if (simId == peer->ownSimId)
+					localIndex = brawlerLocalPlayers::kPrimaryIndex;
+			}
+			const bool local = localIndex != OGB_NO_LOCAL_INDEX;
+			out[count] = ogb_brawler{ simId, localIndex, static_cast<uint8_t>(local ? 1u : 0u), 0u, 0u };
 		}
 		++count;
 	});
@@ -782,8 +1002,22 @@ extern "C" ogb_status ogb_peer_set_scripted_input(ogb_peer* peer, uint32_t local
 		return role;
 	if (peer->phase != OGB_PHASE_OPENED && peer->phase != OGB_PHASE_STARTED)
 		return OGB_BAD_STATE;
-	if (peer->ownSimId == 0u)
-		return OGB_NOT_READY;
+	uint32_t simId = peer->ownSimId;
+	if (local_index == brawlerLocalPlayers::kPrimaryIndex)
+	{
+		if (simId == 0u)
+			return OGB_NOT_READY;
+	}
+	else
+	{
+		const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[local_index];
+		if (player.state != brawlerLocalPlayers::State::Live)
+		{
+			++peer->inputsDropped;
+			return OGB_OK;
+		}
+		simId = static_cast<uint32_t>(player.simId);
+	}
 	StdTraits::PlayerInput synced = StdTraits::neutralInput();
 	synced.aimDirection = glm::vec3(input->aim_direction[0], input->aim_direction[1], input->aim_direction[2]);
 	synced.attackLeft = input->attack_left != 0u;
@@ -792,7 +1026,7 @@ extern "C" ogb_status ogb_peer_set_scripted_input(ogb_peer* peer, uint32_t local
 	synced.moveDirectionWorld = glm::vec3(input->move_direction_world[0], input->move_direction_world[1], input->move_direction_world[2]);
 	synced.triggeredActionId = input->triggered_action_id;
 	synced.flags = input->flags;
-	peer->host->postInput(peer->ownSimId, synced);
+	peer->host->postInput(simId, synced);
 	return OGB_OK;
 }
 
@@ -870,7 +1104,23 @@ extern "C" ogb_status ogb_peer_local_player_join(ogb_peer* peer, uint8_t* out_lo
 		return entered;
 	if (out_local_index == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	return reservedClientCall(*peer);
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	if (const ogb_status requestable = checkRequestable(*peer); requestable != OGB_OK)
+		return requestable;
+	const ogsimhoststd::PeerScope scope(peer->context);
+	const std::optional<uint8_t> index = peer->localPlayers.joinIndex(steadySeconds());
+	if (!index.has_value())
+	{
+		logLocalPlayerLine("[OgbCapi.LocalPlayer] join not sent: this client already has %u local players",
+			static_cast<unsigned>(brawlerLocalPlayers::kLocalPlayerCount));
+		return OGB_LOCAL_PLAYER_LIMIT;
+	}
+	if (!sendLocalPlayerRequest(*peer, brawlerLocalPlayers::Op::Join, *index))
+		return OGB_NOT_CONNECTED;
+	peer->localPlayers.requestJoin(*index);
+	*out_local_index = *index;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_local_player_leave(ogb_peer* peer, uint8_t* out_local_index)
@@ -879,16 +1129,40 @@ extern "C" ogb_status ogb_peer_local_player_leave(ogb_peer* peer, uint8_t* out_l
 		return entered;
 	if (out_local_index == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	return reservedClientCall(*peer);
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	if (const ogb_status requestable = checkRequestable(*peer); requestable != OGB_OK)
+		return requestable;
+	const std::optional<uint8_t> index = peer->localPlayers.leaveIndex();
+	if (!index.has_value())
+		return OGB_NO_LOCAL_PLAYER;
+	const ogsimhoststd::PeerScope scope(peer->context);
+	if (!sendLocalPlayerRequest(*peer, brawlerLocalPlayers::Op::Leave, *index))
+		return OGB_NOT_CONNECTED;
+	peer->localPlayers.requestLeave(*index);
+	*out_local_index = *index;
+	return OGB_OK;
 }
 
-extern "C" ogb_status ogb_peer_local_player_request(ogb_peer* peer, uint8_t, uint8_t local_index)
+extern "C" ogb_status ogb_peer_local_player_request(ogb_peer* peer, uint8_t op, uint8_t local_index)
 {
 	if (const ogb_status entered = enter(peer); entered != OGB_OK)
 		return entered;
-	if (local_index >= OGB_MAX_LOCAL_PLAYERS)
+	if ((op != OGB_LOCAL_PLAYER_JOIN && op != OGB_LOCAL_PLAYER_LEAVE) || local_index >= OGB_MAX_LOCAL_PLAYERS)
 		return OGB_INVALID_ARGUMENT;
-	return reservedClientCall(*peer);
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	if (const ogb_status requestable = checkRequestable(*peer); requestable != OGB_OK)
+		return requestable;
+	const ogsimhoststd::PeerScope scope(peer->context);
+	const brawlerLocalPlayers::Op setOp = static_cast<brawlerLocalPlayers::Op>(op);
+	if (!sendLocalPlayerRequest(*peer, setOp, local_index))
+		return OGB_NOT_CONNECTED;
+	if (setOp == brawlerLocalPlayers::Op::Join)
+		peer->localPlayers.requestJoin(local_index);
+	else
+		peer->localPlayers.requestLeave(local_index);
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_local_players(ogb_peer* peer, ogb_local_player out[8], uint32_t element_size, uint32_t* out_count)
@@ -899,7 +1173,17 @@ extern "C" ogb_status ogb_peer_local_players(ogb_peer* peer, ogb_local_player ou
 		return OGB_INVALID_ARGUMENT;
 	if (element_size != sizeof(ogb_local_player))
 		return OGB_BAD_SIZE;
-	return reservedClientCall(*peer);
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	const auto& players = peer->localPlayers.players();
+	for (std::size_t index = 0u; index < players.size(); ++index)
+	{
+		const brawlerLocalPlayers::LocalPlayer& player = players[index];
+		out[index] = ogb_local_player{ static_cast<uint32_t>(player.state), static_cast<uint32_t>(player.simId),
+			player.lastRefusal.has_value() ? static_cast<uint32_t>(*player.lastRefusal) : OGB_REFUSAL_NONE, player.refusalSerial };
+	}
+	*out_count = static_cast<uint32_t>(players.size());
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_local_player_notice(ogb_peer* peer, char* out, uint32_t capacity, uint32_t* out_length)
@@ -908,10 +1192,26 @@ extern "C" ogb_status ogb_peer_local_player_notice(ogb_peer* peer, char* out, ui
 		return entered;
 	if (out_length == nullptr || (out == nullptr && capacity > 0u))
 		return OGB_INVALID_ARGUMENT;
-	return reservedClientCall(*peer);
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	const std::optional<std::string> notice = peer->localPlayers.notice(steadySeconds());
+	const uint32_t length = notice.has_value() ? static_cast<uint32_t>(notice->size()) : 0u;
+	if (capacity > 0u)
+	{
+		const uint32_t copied = length < capacity - 1u ? length : capacity - 1u;
+		if (copied > 0u)
+			std::memcpy(out, notice->data(), copied);
+		out[copied] = '\0';
+	}
+	*out_length = length;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_local_coop_key_names(const char** out_add, const char** out_remove)
 {
-	return out_add == nullptr || out_remove == nullptr ? OGB_INVALID_ARGUMENT : OGB_NOT_IMPLEMENTED;
+	if (out_add == nullptr || out_remove == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	*out_add = brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.data();
+	*out_remove = brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.data();
+	return OGB_OK;
 }
