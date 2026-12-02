@@ -27,6 +27,7 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 <!-- lint-external-ref: test_the_coop_scripts_are_the_timeline -- a Python test method in tools/scenario/test_coop_check.py; the lint does not index .py files -->
 <!-- lint-external-ref: t55_maxlocal1 -- a run's tag: run.py's output folder runs/t55_maxlocal1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: terrain_walk -- the scenario name run.py and check.py take, and the module tools/scenario/terrain_walk.py; the lint does not index .py files -->
+<!-- lint-external-ref: client_anchor -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 <!-- lint-external-ref: t11_run1 -- a run's tag: run.py's output folder runs/t11_run1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t11_run3 -- a run's tag: run.py's output folder runs/t11_run3, which git ignores and the lint does not index -->
 
@@ -247,7 +248,8 @@ Divergence windows (118, 238, 358, 478); co-op takes 230 and 350 (and 238, 358),
 ## 8. The `terrain_walk` scenario (task 11)
 
 ```
-python tools/scenario/run.py terrain_walk --tag <T> [--bad-terrain-seed] [--provider-delay <S>] [--allow-busy] [--exe <standin.exe>]
+python tools/scenario/run.py terrain_walk --tag <T> [--bad-terrain-seed] [--provider-delay <S>] [--anchor <X,Y,Z>]
+       [--client-anchor <X,Y,Z>] [--anchor-range <M>] [--allow-busy] [--exe <standin.exe>]
 python tools/scenario/check.py terrain_walk runs/<T>
 python tools/scenario/test_terrain_check.py
 ```
@@ -255,6 +257,12 @@ python tools/scenario/test_terrain_check.py
 - **Peers:** the server and one headless client, both with `--terrain-seed 7 --spawn-centre 55,58 --spawn-clearance 3.06`,
   so the client's brawler spawns at (58, 58) 2 m above its rest height of 1.06 m and drops. `--bad-terrain-seed` gives the
   client seed 8.
+- **The anchor (task 13).** `--anchor X,Y,Z` passes `--anchor` to every peer and moves the spawn centre with it (A.x + 55,
+  A.z + 58); SeededTerrain is sampled at those world coordinates. `--client-anchor` gives the client another anchor, the
+  handshake's control (the client is refused with `BuildMismatch`, exit 6, and its `[Anchor]` line differs from the
+  server's). `--anchor-range` passes `--anchor-range`. `run.json` records `anchor`, `client_anchor` and `anchor_range`.
+  `check.py` is unchanged: the trace, the provider's heights and the lattice origin are world values at any anchor, and
+  the 16 checks pass at the test anchor (29952, 0, 29952), three runs of three, as at 0 (task 13's notes).
 - **The script** (`terrain_walk.py`): stand 300 ticks; walk +x 600 ticks across x = 64; walk +z 600 ticks across z = 64;
   walk diagonally (−0.7071, −0.7071) 900 ticks through the corner (64, 64); walk +x 5400 ticks across x = 64 and x = 128;
   stand 300 ticks; quit at 8100. The server quits 120 ticks later. The walk speed is 1 m/s; og-brawler's input has no dash

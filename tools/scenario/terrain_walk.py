@@ -10,6 +10,8 @@ CLIENTS = ("client1",)
 
 TERRAIN_SEED = 7
 SPAWN_CENTRE = (55.0, 58.0)
+ORIGIN_ANCHOR = (0.0, 0.0, 0.0)
+TEST_ANCHOR = (29952.0, 0.0, 29952.0)
 DROP_METRES = 2.0
 REST_ABOVE_GROUND = 1.06
 SPAWN_CLEARANCE = REST_ABOVE_GROUND + DROP_METRES
@@ -32,9 +34,19 @@ def seconds_of(tick):
     return tick / TICKS_PER_SECOND
 
 
-def terrain_args(seed):
-    return ["--terrain-seed", str(seed), "--spawn-centre", "%g,%g" % SPAWN_CENTRE,
+def spawn_centre_at(anchor):
+    return (anchor[0] + SPAWN_CENTRE[0], anchor[2] + SPAWN_CENTRE[1])
+
+
+def terrain_args(seed, anchor=ORIGIN_ANCHOR, spawn_anchor=None, anchor_range=None):
+    centre = spawn_centre_at(anchor if spawn_anchor is None else spawn_anchor)
+    args = ["--terrain-seed", str(seed), "--spawn-centre", "%.17g,%.17g" % centre,
             "--spawn-clearance", "%g" % SPAWN_CLEARANCE]
+    if tuple(anchor) != ORIGIN_ANCHOR:
+        args += ["--anchor", "%.17g,%.17g,%.17g" % tuple(anchor)]
+    if anchor_range is not None:
+        args += ["--anchor-range", "%g" % anchor_range]
+    return args
 
 
 def script_text(role):

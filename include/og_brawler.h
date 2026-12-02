@@ -34,6 +34,9 @@ typedef int32_t ogb_status;
 #define OGB_NO_LOCAL_PLAYER 13
 #define OGB_HASH_MISMATCH 14
 #define OGB_NOT_WANTED 15
+#define OGB_BAD_ANCHOR 16
+#define OGB_WORLD_TOO_DEEP 17
+#define OGB_BEYOND_ANCHOR_RANGE 18
 
 #define OGB_ROLE_AUTHORITY 1u
 #define OGB_ROLE_CLIENT 2u
@@ -155,6 +158,8 @@ typedef struct ogb_counters
 	uint32_t chunks_late;
 	uint32_t slot_collisions;
 	uint32_t offers_refused;
+	uint32_t anchor_range_crossings;
+	uint32_t reserved2;
 } ogb_counters;
 
 typedef struct ogb_brawler
@@ -273,7 +278,7 @@ typedef struct ogb_world_manifest
 	uint32_t client_lead_ticks;
 	uint32_t input_delay_ticks;
 	uint32_t margin_ticks;
-	uint32_t reserved0;
+	float    anchor_range_metres;
 	uint8_t  provider_identity[32];
 } ogb_world_manifest;
 
@@ -307,7 +312,7 @@ typedef struct ogb_local_player
 OGB_ABI_ASSERT(sizeof(ogb_peer_config) == 204u && OGB_ALIGNOF(ogb_peer_config) == 4u, "ogb_peer_config is 204 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_peer_info) == 32u && OGB_ALIGNOF(ogb_peer_info) == 4u, "ogb_peer_info is 32 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(void*) == 8u, "og_brawler.h is a 64-bit ABI: ogb_world_wanted, ogb_world_offer and ogb_world_released hold pointers");
-OGB_ABI_ASSERT(sizeof(ogb_counters) == 104u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 104 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_counters) == 112u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 112 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_brawler) == 8u && OGB_ALIGNOF(ogb_brawler) == 4u, "ogb_brawler is 8 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_pose) == 64u && OGB_ALIGNOF(ogb_pose) == 8u, "ogb_pose is 64 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_scripted_input) == 48u && OGB_ALIGNOF(ogb_scripted_input) == 4u,

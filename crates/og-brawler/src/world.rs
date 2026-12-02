@@ -15,6 +15,7 @@ use crate::ready;
 #[derive(Debug, Clone, Copy)]
 pub struct WorldConfig {
     raw: sys::ogb_world_manifest,
+    reach_metres: f64,
 }
 
 assert_impl_all!(WorldConfig: Send, Sync);
@@ -49,9 +50,29 @@ impl WorldConfig {
         raw.grid_k = manifest.slots.grid_k;
         raw.bodies_per_slot = manifest.slots.bodies_per_slot;
         raw.provider_identity = manifest.identity();
-        let config = WorldConfig { raw };
+        let config = WorldConfig {
+            raw,
+            reach_metres: reach_of(manifest),
+        };
         config.identity()?;
         Ok(config)
+    }
+
+    /// The anchor-distance limit, metres; 0 keeps the library's default.
+    #[must_use]
+    pub fn anchor_range_metres(mut self, metres: f32) -> WorldConfig {
+        self.raw.anchor_range_metres = metres;
+        self
+    }
+
+    /// The anchor, f64 world metres.
+    pub fn anchor(&self) -> [f64; 3] {
+        self.raw.anchor
+    }
+
+    /// The farthest the manifest's spawn points and match area reach from its anchor, metres.
+    pub fn reach_metres(&self) -> f64 {
+        self.reach_metres
     }
 
     /// The kill plane's distance below the world's minimum height, metres; used when the peer config sets no plane.
@@ -86,13 +107,55 @@ impl WorldConfig {
     pub fn identity(&self) -> Result<[u8; 32]> {
         let mut identity = [0u8; sys::OGB_WORLD_IDENTITY_BYTES as usize];
         check(unsafe { sys::ogb_world_identity(&self.raw, identity.as_mut_ptr()) })?;
+        self.check_reach()?;
         Ok(identity)
+    }
+
+    pub(crate) fn check_reach(&self) -> Result<()> {
+        let limit = if self.raw.anchor_range_metres == 0.0 {
+            DEFAULT_ANCHOR_RANGE_METRES
+        } else {
+            f64::from(self.raw.anchor_range_metres)
+        };
+        if self.reach_metres > limit {
+            return Err(Error::BeyondAnchorRange);
+        }
+        Ok(())
     }
 
     /// The raw C struct.
     pub fn as_raw(&self) -> &sys::ogb_world_manifest {
         &self.raw
     }
+}
+
+const DEFAULT_ANCHOR_RANGE_METRES: f64 = 4000.0;
+
+fn distance_from(anchor: [f64; 3], point: [f64; 3]) -> f64 {
+    let offset = [
+        point[0] - anchor[0],
+        point[1] - anchor[1],
+        point[2] - anchor[2],
+    ];
+    (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt()
+}
+
+fn reach_of(manifest: &WorldManifest) -> f64 {
+    let points = manifest
+        .spawn_points
+        .iter()
+        .map(|point| distance_from(manifest.anchor, *point));
+    let area = manifest
+        .match_area
+        .iter()
+        .map(|area| distance_from(manifest.anchor, area.centre) + area.radius);
+    points.chain(area).fold(0.0, |farthest: f64, reach| {
+        if reach.is_nan() {
+            f64::INFINITY
+        } else {
+            farthest.max(reach)
+        }
+    })
 }
 
 /// A terrain chunk the peer wants offered, or has released: its coordinate and lattice rectangle.

@@ -38,6 +38,12 @@ pub enum Error {
     HashMismatch,
     /// `OGB_NOT_WANTED`.
     NotWanted,
+    /// `OGB_BAD_ANCHOR`.
+    BadAnchor,
+    /// `OGB_WORLD_TOO_DEEP`.
+    WorldTooDeep,
+    /// `OGB_BEYOND_ANCHOR_RANGE`.
+    BeyondAnchorRange,
     /// A status code this crate does not name.
     Unknown(sys::ogb_status),
     /// The linked library reports an ABI version other than `OGB_ABI_VERSION`.
@@ -52,7 +58,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {
     /// Every variant that names a C status, in code order.
-    pub const NAMED: [Error; 15] = [
+    pub const NAMED: [Error; 18] = [
         Error::InvalidArgument,
         Error::BadSize,
         Error::BadVersion,
@@ -68,6 +74,9 @@ impl Error {
         Error::NoLocalPlayer,
         Error::HashMismatch,
         Error::NotWanted,
+        Error::BadAnchor,
+        Error::WorldTooDeep,
+        Error::BeyondAnchorRange,
     ];
 
     /// The C status this error stands for; `None` for `AbiMismatch`.
@@ -88,6 +97,9 @@ impl Error {
             Error::NoLocalPlayer => sys::OGB_NO_LOCAL_PLAYER,
             Error::HashMismatch => sys::OGB_HASH_MISMATCH,
             Error::NotWanted => sys::OGB_NOT_WANTED,
+            Error::BadAnchor => sys::OGB_BAD_ANCHOR,
+            Error::WorldTooDeep => sys::OGB_WORLD_TOO_DEEP,
+            Error::BeyondAnchorRange => sys::OGB_BEYOND_ANCHOR_RANGE,
             Error::Unknown(code) => return Some(code),
             Error::AbiMismatch { .. } => return None,
         };
@@ -112,6 +124,9 @@ impl Error {
             Error::NoLocalPlayer => "OGB_NO_LOCAL_PLAYER",
             Error::HashMismatch => "OGB_HASH_MISMATCH",
             Error::NotWanted => "OGB_NOT_WANTED",
+            Error::BadAnchor => "OGB_BAD_ANCHOR",
+            Error::WorldTooDeep => "OGB_WORLD_TOO_DEEP",
+            Error::BeyondAnchorRange => "OGB_BEYOND_ANCHOR_RANGE",
             Error::Unknown(_) => "an unknown ogb_status",
             Error::AbiMismatch { .. } => "an ABI version mismatch",
         }

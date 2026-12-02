@@ -5,6 +5,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -194,11 +195,23 @@ def terrain_timeline(launcher, epoch_file, events):
     return epoch
 
 
-def terrain_extra_args(bad_terrain_seed, provider_delay):
+def parse_anchor(text):
+    try:
+        values = tuple(float(part) for part in text.split(","))
+    except ValueError:
+        values = ()
+    if len(values) != 3 or not all(math.isfinite(value) for value in values):
+        raise argparse.ArgumentTypeError("%s: not three finite numbers X,Y,Z" % text)
+    return values
+
+
+def terrain_extra_args(bad_terrain_seed, provider_delay, anchor=terrain_walk.ORIGIN_ANCHOR, client_anchor=None,
+                       anchor_range=None):
     client_seed = terrain_walk.TERRAIN_SEED + (1 if bad_terrain_seed else 0)
     delay = ["--provider-delay", "%g" % provider_delay] if provider_delay else []
-    return {"server": terrain_walk.terrain_args(terrain_walk.TERRAIN_SEED) + delay,
-            "client1": terrain_walk.terrain_args(client_seed) + delay}
+    client_anchor = anchor if client_anchor is None else client_anchor
+    return {"server": terrain_walk.terrain_args(terrain_walk.TERRAIN_SEED, anchor, anchor, anchor_range) + delay,
+            "client1": terrain_walk.terrain_args(client_seed, client_anchor, anchor, anchor_range) + delay}
 
 
 def coop_extra_args(max_local_players):
@@ -222,6 +235,12 @@ def main():
                         help="terrain_walk: every peer holds the chunks it requests after its start this many seconds")
     parser.add_argument("--bad-terrain-seed", action="store_true",
                         help="terrain_walk: the client streams the terrain of the seed plus one")
+    parser.add_argument("--anchor", type=parse_anchor, default=terrain_walk.ORIGIN_ANCHOR,
+                        help="terrain_walk: the sim frame's anchor X,Y,Z on every peer; the spawn centre moves with it")
+    parser.add_argument("--client-anchor", type=parse_anchor, default=None,
+                        help="terrain_walk: the client's anchor instead, the mismatch control; the handshake refuses it")
+    parser.add_argument("--anchor-range", type=float, default=None,
+                        help="terrain_walk: the anchor-distance limit, metres, on every peer")
     parser.add_argument("--allow-busy", action="store_true",
                         help="run while a game or an editor runs; the busy list goes into run.json")
     args = parser.parse_args()
@@ -230,6 +249,10 @@ def main():
         return 2
     if args.scenario != "terrain_walk" and (args.bad_terrain_seed or args.provider_delay is not None):
         print("run.py: --bad-terrain-seed and --provider-delay are the terrain_walk scenario's controls", file=sys.stderr)
+        return 2
+    if args.scenario != "terrain_walk" and (args.anchor != terrain_walk.ORIGIN_ANCHOR or args.client_anchor is not None
+                                            or args.anchor_range is not None):
+        print("run.py: --anchor, --client-anchor and --anchor-range are the terrain_walk scenario's", file=sys.stderr)
         return 2
     if args.scenario == "coop" and args.bad_seed is not None:
         print("run.py: --bad-seed is the default scenario's control", file=sys.stderr)
@@ -272,7 +295,8 @@ def main():
     if args.scenario == "coop":
         extra_args = coop_extra_args(args.max_local_players)
     elif args.scenario == "terrain_walk":
-        extra_args = terrain_extra_args(args.bad_terrain_seed, args.provider_delay)
+        extra_args = terrain_extra_args(args.bad_terrain_seed, args.provider_delay, args.anchor, args.client_anchor,
+                                        args.anchor_range)
     launcher = Launcher(exe, repo, run_dir, args.tag, epoch_file, server_port, args.bad_seed, extra_args)
     events = {}
     if args.scenario == "coop":
@@ -297,6 +321,9 @@ def main():
         record["terrain_seed"] = terrain_walk.TERRAIN_SEED
         record["bad_terrain_seed"] = args.bad_terrain_seed
         record["provider_delay"] = args.provider_delay
+        record["anchor"] = list(args.anchor)
+        record["client_anchor"] = list(args.client_anchor) if args.client_anchor is not None else None
+        record["anchor_range"] = args.anchor_range
     record["allow_busy"] = args.allow_busy
     write_atomically(run_dir / "run.json", json.dumps(record, indent=2) + "\n")
     print("%s run.json written; ports %s" % (time.strftime("%H:%M:%S"), bound), flush=True)

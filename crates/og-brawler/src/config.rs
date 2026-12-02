@@ -157,6 +157,9 @@ impl PeerConfig {
 
     /// The 32-byte world identity `Peer::create` would give og-net for this config.
     pub fn identity(&self) -> Result<[u8; 32]> {
+        if let Some(world) = &self.world {
+            world.check_reach()?;
+        }
         let mut identity = [0u8; sys::OGB_WORLD_IDENTITY_BYTES as usize];
         check(match &self.world {
             None => unsafe { sys::ogb_peer_config_identity(&self.raw, identity.as_mut_ptr()) },

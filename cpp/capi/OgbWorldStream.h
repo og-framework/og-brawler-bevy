@@ -23,6 +23,7 @@
 #include "OGSimulation/StaticBatch.h"
 #include "OGSimulation/StaticGeometry.h"
 #include "OGSimulation/StaticStreamPolicy.h"
+#include "OGSimulation/WorldAnchor.h"
 
 namespace ogbWorld
 {
@@ -118,6 +119,11 @@ inline double canonicalZero(double value)
 	return value == 0.0 ? 0.0 : value;
 }
 
+inline float canonicalZero(float value)
+{
+	return value == 0.f ? 0.f : value;
+}
+
 inline std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentity(const ogb_world_manifest& manifest)
 {
 	std::vector<uint8_t> body;
@@ -137,7 +143,7 @@ inline std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentity(const ogb_wor
 		u32(static_cast<uint32_t>(value));
 		u32(static_cast<uint32_t>(value >> 32u));
 	};
-	const auto f32 = [&u32](float value) { u32(std::bit_cast<uint32_t>(value)); };
+	const auto f32 = [&u32](float value) { u32(std::bit_cast<uint32_t>(canonicalZero(value))); };
 	const auto f64 = [&u64](double value) { u64(std::bit_cast<uint64_t>(canonicalZero(value))); };
 	u32(kIdentityMagic);
 	u32(kIdentityVersion);
@@ -169,21 +175,46 @@ inline std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentity(const ogb_wor
 	return identity;
 }
 
+inline WorldAnchor anchorOf(const ogb_world_manifest& manifest)
+{
+	return WorldAnchor{ glm::dvec3(canonicalZero(manifest.anchor[0]), canonicalZero(manifest.anchor[1]), canonicalZero(manifest.anchor[2])) };
+}
+
+inline double anchorDistance(const glm::vec3& sim)
+{
+	const glm::dvec3 offset(sim);
+	return std::sqrt(offset.x * offset.x + offset.y * offset.y + offset.z * offset.z);
+}
+
 struct Lattice
 {
-	double   originX = 0.0;
-	double   originZ = 0.0;
-	float    spacing = 1.f;
-	uint32_t cells = 64u;
-	float    minY = 0.f;
-	float    maxY = 0.f;
-	uint32_t encoding = OGB_HEIGHTS_F32;
-	double   u16Scale = 0.0;
-	double   u16Offset = 0.0;
+	double      originX = 0.0;
+	double      originZ = 0.0;
+	float       spacing = 1.f;
+	uint32_t    cells = 64u;
+	float       minY = 0.f;
+	float       maxY = 0.f;
+	uint32_t    encoding = OGB_HEIGHTS_F32;
+	double      u16Scale = 0.0;
+	double      u16Offset = 0.0;
+	WorldAnchor anchor;
 
 	uint32_t samplesPerSide() const { return cells + 1u; }
 	uint32_t samplesPerChunk() const { return samplesPerSide() * samplesPerSide(); }
 	double chunkMetres() const { return static_cast<double>(cells) * static_cast<double>(spacing); }
+
+	glm::vec3 chunkCorner(int32_t cx, int32_t cz) const
+	{
+		// ⛔G-12  docs/OgbCapi-guards.md
+		const double x = originX + static_cast<double>(cx) * chunkMetres();
+		const double z = originZ + static_cast<double>(cz) * chunkMetres();
+		return anchor.toSim(glm::dvec3(x, anchor.world.y, z));
+	}
+
+	float simHeight(float worldHeight) const
+	{
+		return anchor.toSim(glm::dvec3(anchor.world.x, static_cast<double>(worldHeight), anchor.world.z)).y;
+	}
 
 	ogb_world_chunk chunkOf(int32_t cx, int32_t cz) const
 	{
@@ -199,12 +230,13 @@ struct Lattice
 
 	StaticBatchGrid grid() const
 	{
+		const glm::vec3 origin = chunkCorner(0, 0);
 		StaticBatchGrid batches;
-		batches.originX = static_cast<float>(originX);
-		batches.originZ = static_cast<float>(originZ);
+		batches.originX = origin.x;
+		batches.originZ = origin.z;
 		batches.cellMetres = static_cast<float>(chunkMetres());
-		batches.minY = minY;
-		batches.maxY = maxY;
+		batches.minY = simHeight(minY);
+		batches.maxY = simHeight(maxY);
 		return batches;
 	}
 };
@@ -221,6 +253,7 @@ inline Lattice latticeOf(const ogb_world_manifest& manifest)
 	lattice.encoding = manifest.height_encoding;
 	lattice.u16Scale = manifest.u16_scale;
 	lattice.u16Offset = manifest.u16_offset;
+	lattice.anchor = anchorOf(manifest);
 	return lattice;
 }
 
@@ -257,14 +290,14 @@ inline StaticWorldDescription heightFieldBatch(const Lattice& lattice, const Chu
 	StaticHeightField field;
 	field.samplesPerSide = lattice.samplesPerSide();
 	field.spacing = lattice.spacing;
-	field.heights = chunk.heights;
+	field.heights.resize(chunk.heights.size());
+	std::transform(chunk.heights.begin(), chunk.heights.end(), field.heights.begin(),
+		[&lattice](float worldHeight) { return lattice.simHeight(worldHeight); });
 	field.holes = chunk.holes;
 
 	StaticShapeDescriptor descriptor;
 	descriptor.shape = std::move(field);
-	const double x = lattice.originX + static_cast<double>(chunk.cx) * lattice.chunkMetres();
-	const double z = lattice.originZ + static_cast<double>(chunk.cz) * lattice.chunkMetres();
-	descriptor.localToWorld = glm::translate(glm::mat4(1.f), glm::vec3(static_cast<float>(x), 0.f, static_cast<float>(z)));
+	descriptor.localToWorld = glm::translate(glm::mat4(1.f), lattice.chunkCorner(chunk.cx, chunk.cz));
 	descriptor.categories = categories;
 	descriptor.blockingCategories = blocking;
 	descriptor.stableKey = gridBatchKey(chunk.cx, chunk.cz).value;
@@ -481,5 +514,47 @@ private:
 	std::map<StaticBatchKey, StaticStreamCollision> m_colliding;
 	uint32_t                                    m_tick = 0u;
 	bool                                        m_started = false;
+};
+
+struct CountedBody
+{
+	uint32_t  simId = 0u;
+	glm::vec3 position{ 0.f };
+};
+
+struct RangeCrossing
+{
+	uint32_t simId = 0u;
+	double   distance = 0.0;
+};
+
+class AnchorRange
+{
+public:
+	explicit AnchorRange(double limitMetres) : m_limitMetres(limitMetres) {}
+
+	double limitMetres() const { return m_limitMetres; }
+	bool beyond(const glm::vec3& sim) const { return anchorDistance(sim) > m_limitMetres; }
+
+	std::vector<RangeCrossing> frame(std::span<const CountedBody> bodies)
+	{
+		std::vector<RangeCrossing> crossings;
+		std::map<uint32_t, bool> beyondNow;
+		for (const CountedBody& body : bodies)
+		{
+			const double distance = anchorDistance(body.position);
+			const bool out = distance > m_limitMetres;
+			const auto before = m_beyond.find(body.simId);
+			if (out && (before == m_beyond.end() || !before->second))
+				crossings.push_back(RangeCrossing{ body.simId, distance });
+			beyondNow[body.simId] = out;
+		}
+		m_beyond = std::move(beyondNow);
+		return crossings;
+	}
+
+private:
+	double                   m_limitMetres = 0.0;
+	std::map<uint32_t, bool> m_beyond;
 };
 } // namespace ogbWorld

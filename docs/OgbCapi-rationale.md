@@ -31,6 +31,9 @@ Later phases extend version 0; they do not break it:
 - **It grew again with task 11**: six terrain counters after `reserved1`, so it is 104 bytes, and 80 is accepted too
   (`kCountersBeforeTerrainBytes`). Task 11 also filled the reserved `ogb_world_wanted` and `ogb_world_offer`, and added
   the world manifest, its functions and `ogb_world_released`, all appended (`OgbWorld-rationale.md` §2).
+- **And with task 13**: `anchor_range_crossings` and `reserved2` after `offers_refused`, so it is 112 bytes, and 104 is
+  accepted too (`kCountersBeforeAnchorBytes`). The manifest's `reserved0` became `anchor_range_metres`, same bytes, whose 0
+  means the default (`OgbWorld-rationale.md` §12).
 - **The handle is opaque** (`ogb_peer`), and every function returns an `ogb_status` (`int32_t`), except the three
   process-wide ones that cannot fail (`ogb_abi_version`, `ogb_backend_token`, `ogb_set_log_sink`).
 - The header is plain C (`stdint.h`, `extern "C"`), so it serves Rust today and any later caller (Godot GDExtension, C#).
@@ -54,6 +57,9 @@ Later phases extend version 0; they do not break it:
 | `OGB_NO_LOCAL_PLAYER` | `ogb_peer_local_player_leave` when only player 0 is wanted (§11) |
 | `OGB_HASH_MISMATCH` | `ogb_peer_world_offer`: the offer's content hash is not the one the C side computes over its samples (`OgbWorld-rationale.md` §2) |
 | `OGB_NOT_WANTED` | `ogb_peer_world_offer`: the peer has no world, does not want that chunk, or holds an offer for it already |
+| `OGB_BAD_ANCHOR` | the manifest's anchor is not finite integer metres within 2^24 m, or its X or Z is not on the chunk grid from the lattice origin (`OgbWorld-rationale.md` §12) |
+| `OGB_WORLD_TOO_DEEP` | the manifest's minimum height lies more than the park snap, 500 m, below the anchor's datum (§12 there) |
+| `OGB_BEYOND_ANCHOR_RANGE` | a config spawn point lies farther than the anchor range from the anchor (§12 there) |
 
 A peer created with a world also returns `OGB_NOT_READY` from `ogb_peer_start_session` until its start set of chunks is
 offered (`OgbWorld-rationale.md` §4).
@@ -77,7 +83,7 @@ offered (`OgbWorld-rationale.md` §4).
 | `ogb_peer_counters(peer, counters)` | frames, registered brawlers, registration refusals, connections joined and left (authority: og-net's connection events), the prediction and authority ticks and the clock's stalls, skips and hard resyncs (from the display snapshot, once started), and the local-player counters (§11) | prefix checks; `struct_size` 80 or 56 (§1) |
 | `ogb_peer_brawlers(peer, out, element_size, capacity, &count)` | the registered brawlers `{sim_id, local_index, is_local}`; `count` is the total, at most `capacity` are written; on a client, `local_index` is the roster's index for a brawler the roster lists as this client's (0 for its own brawler until the roster is read), `OGB_NO_LOCAL_INDEX` otherwise and always on the authority | `OGB_INVALID_ARGUMENT` (null `count`, null `out` with a capacity); `OGB_BAD_SIZE` (`element_size` is not `sizeof(ogb_brawler)`, §1) |
 | `ogb_peer_poses(peer, out, element_size, capacity, &count)` | the presenter's poses `{sim_id, flags, local f32[3], rotation f32[4] (x, y, z, w), world f64[3]}`; `OGB_POSE_APPLIED` once the presenter wrote it, `OGB_POSE_HAS_ROTATION` when it carries one (identity otherwise); `world = anchor + local` | as `ogb_peer_brawlers`; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose)` |
-| `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres; 0 in version 0 (design §14.1; task 13 moves it) | `OGB_INVALID_ARGUMENT` |
+| `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres: the manifest's, 0 for a floor peer (design §14.1; `OgbWorld-rationale.md` §12) | `OGB_INVALID_ARGUMENT` |
 | `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of local player `local_index`'s brawler, posted to its mailbox for the next steps: index 0 is the client's own brawler; an index of 1 to 3 posts to its brawler while it is `OGB_LOCAL_PLAYER_LIVE`, and is otherwise dropped, counted in `local_inputs_dropped` and answered `OGB_OK` | `OGB_INVALID_ARGUMENT` (index 4 or more, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` (index 0 before the own sim id is known) |
 | `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `OGB_NOT_IMPLEMENTED` |
 | the six local-player functions | §11 | §11 |
@@ -271,7 +277,8 @@ cases are in §11.
 Task 11 added `OgbWorldTest.cpp`, `OgbWorldSessionTest.cpp` and `OgbWorldSeamTest.cpp` (`OgbWorld-rationale.md` §10), and
 changed three cases here: the reserved-name case calls the world list functions with their full and their 8-byte prefix
 sizes, the wrong-thread case makes 21 calls (with `ogb_peer_world_released`), and the every-status case also produces
-`OGB_HASH_MISMATCH` and `OGB_NOT_WANTED` with a world peer of its own. A case takes the counters' 80-byte size.
+`OGB_HASH_MISMATCH` and `OGB_NOT_WANTED` with a world peer of its own. A case takes the counters' 80-byte size, and
+task 13's `CountersTakeTheTerrainGateSizeAndFillOnlyItsFields` the 104-byte one.
 
 The Rust tests in `og-brawler-sys` check the version and the token through the Rust link (`OgbCrates-rationale.md` §3), and
 the safe crate `og-brawler`'s tests drive this ABI from Rust (`OgbCrates-rationale.md` §8).

@@ -107,7 +107,7 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 | `counters()` | `Counters`, `ogb_counters`' fields | — in practice |
 | `brawlers()`, `brawlers_into(&mut Vec)` | `Brawler {sim_id, local_index: Option<u8>, is_local}` | — in practice |
 | `poses()`, `poses_into(&mut Vec)` | `Pose {sim_id, applied, has_rotation, local f32[3], rotation (x, y, z, w), world f64[3]}` | — in practice |
-| `anchor()` | the anchor, f64 metres (0 in version 0) | — in practice |
+| `anchor()` | the anchor, f64 metres: the world's, 0 for a floor peer | — in practice |
 | `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps; an index of 1 to 3 that is not live is dropped and counted (`OgbCapi-rationale.md` §3) | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
 | `local_player_join()`, `local_player_leave()` | `ogb_peer_local_player_join` and `_leave`: the index asked for (`OgbCapi-rationale.md` §11) | `WrongRole`, `BadState`, `NotConnected`, `LocalPlayerLimit` (join), `NoLocalPlayer` (leave) |
 | `local_player_request(LocalPlayerOp, local_index)` | `ogb_peer_local_player_request`, the explicit form | `WrongRole`, `InvalidArgument` (index 4 or more), `BadState`, `NotConnected` |
@@ -313,7 +313,8 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
 | Rust | C |
 |---|---|
 | `WorldConfig::from_manifest(&WorldManifest)` | `ogb_world_manifest_init`, then the manifest's anchor, lattice, bounds, encoding and slot scheme, and `WorldManifest::identity` as the provider identity; refused at once if the library refuses the manifest |
-| `WorldConfig::kill_plane_margin`, `client_lead_ticks`, `input_delay_ticks`, `margin_ticks` | the manifest's fields of those names |
+| `WorldConfig::kill_plane_margin`, `client_lead_ticks`, `input_delay_ticks`, `margin_ticks`, `anchor_range_metres` | the manifest's fields of those names |
+| `WorldConfig::anchor`, `reach_metres` | the manifest's anchor; the farthest og-terrain's spawn points and match area reach from it, which `from_manifest`, `identity`, `PeerConfig::identity` and `Peer::create` refuse beyond the range as `Error::BeyondAnchorRange` (`OgbWorld-rationale.md` §12) |
 | `WorldConfig::identity` | `ogb_world_identity` |
 | `PeerConfig::world(Some(world))` | `Peer::create` calls `ogb_peer_create_world`; `PeerConfig::identity` calls `ogb_peer_config_world_identity` |
 | `PeerConfig::spawn_points_on(provider, points, clearance)` | the spawn points at (x, z), each `clearance` above `TerrainProvider::height_at`; `Error::InvalidArgument` where the provider has no height |
@@ -321,7 +322,8 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
 | `Peer::offer_chunk(&Chunk)` | `ogb_peer_world_offer`, the chunk's samples, holes and `Chunk::content_hash` passed by pointer for the call only |
 | `chunk_hash(&Chunk)` | `ogb_world_chunk_hash` |
 | `Error::HashMismatch`, `Error::NotWanted` | `OGB_HASH_MISMATCH`, `OGB_NOT_WANTED` |
-| `Counters`' six terrain fields | `ogb_counters`' |
+| `Error::BadAnchor`, `Error::WorldTooDeep`, `Error::BeyondAnchorRange` | `OGB_BAD_ANCHOR`, `OGB_WORLD_TOO_DEEP`, `OGB_BEYOND_ANCHOR_RANGE` |
+| `Counters`' six terrain fields and `anchor_range_crossings` | `ogb_counters`' |
 
 - **Holes cross as bytes:** og-terrain keeps one `bool` per sample, and a Rust `bool` is one byte holding 0 or 1, which is
   the ABI's hole byte; `assert_eq_size!(bool, u8)` pins the size.
@@ -338,4 +340,9 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
   `NotWanted`, returns `NotReady` until every one is offered, then starts with that many chunks added and none late; a
   chunk with a one-element hole mask, and one with four samples, are refused as `InvalidArgument` by both `offer_chunk`
   and `chunk_hash`, with no offer refused on the C side.
-  `tests/api.rs`' unknown-status probe moved from 14 to 16, since 14 and 15 are named now.
+  `tests/api.rs`' unknown-status probe moved from 14 to 16, since 14 and 15 are named now, and with task 13 to 19.
+- **Task 13's tests** (`tests/world.rs`): each bad anchor refused with `BadAnchor`, and a datum more than 500 m above the
+  terrain's minimum with `WorldTooDeep`; og-terrain spawn points and a match area beyond the range, and a config spawn
+  point at the origin with a 30 km anchor, refused with `BeyondAnchorRange` from every entry point; a peer at the test
+  anchor reports it; TiledTerrain's P = 3 repeats the origin's chunks at the test anchor, and P = 5 does not
+  (`OgbWorld-rationale.md` §12).

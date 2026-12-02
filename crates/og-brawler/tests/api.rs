@@ -76,7 +76,7 @@ fn every_named_error_is_a_status_of_the_header() {
 
 #[test]
 fn an_unknown_status_keeps_its_code() {
-    for code in [16, 99, -1] {
+    for code in [19, 99, -1] {
         assert_eq!(Error::from_status(code), Some(Error::Unknown(code)));
         assert_eq!(Error::Unknown(code).status(), Some(code));
     }

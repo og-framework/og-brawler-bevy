@@ -82,11 +82,19 @@ fn terrain_spawn_points(centre: [f64; 2], targets: &[[f64; 2]]) -> [[f64; 2]; SP
     points
 }
 
-fn terrain_world(seed: u64) -> og_brawler::Result<(SeededTerrain, WorldConfig)> {
+fn terrain_world(
+    seed: u64,
+    anchor: [f64; 3],
+    anchor_range: Option<f32>,
+) -> og_brawler::Result<(SeededTerrain, WorldConfig)> {
     let terrain = SeededTerrain::new(seed).map_err(|_| og_brawler::Error::InvalidArgument)?;
     let golden = terrain.chunk(ChunkCoord::ORIGIN).content_hash();
-    let manifest = WorldManifest::new(&terrain, [0.0; 3], golden);
+    let manifest = WorldManifest::new(&terrain, anchor, golden);
     let world = WorldConfig::from_manifest(&manifest)?;
+    let world = match anchor_range {
+        Some(metres) => world.anchor_range_metres(metres),
+        None => world,
+    };
     Ok((terrain, world))
 }
 
@@ -117,7 +125,7 @@ fn peer_config(args: &Args) -> og_brawler::Result<(PeerConfig, Option<SeededTerr
     let Some(seed) = args.terrain_seed else {
         return Ok((config, None));
     };
-    let (terrain, world) = terrain_world(seed)?;
+    let (terrain, world) = terrain_world(seed, args.anchor, args.anchor_range)?;
     let config = config.world(Some(world)).spawn_points_on(
         &terrain,
         &terrain_spawn_points(args.spawn_centre, &args.preload_targets),

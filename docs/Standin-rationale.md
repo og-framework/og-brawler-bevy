@@ -17,7 +17,7 @@ standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>
         [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
 FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]                                  (§6)
 TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
-         [--preload-target <X,Z>]...                                                             (§5, §7)
+         [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>]                      (§5, §7, §8)
 standin
 ```
 
@@ -115,7 +115,7 @@ standard output and error in `runs/<tag>/<role>.out.txt`.
 | 0 | the script's `quit` (or any clean `AppExit::Success`) |
 | 2 | the command line, the script or the log file was refused, or `--preload-target` would move spawn slot 0 (§7) |
 | 3 | an `OG_CHECK` failure: the C++ side exits at once (og-simulation's `OGAssert.h` under `OG_CHECKS_LIVE`), with the message on standard error |
-| 4 | the plugin recorded a peer error (`PeerStatus::error`), or the config was refused |
+| 4 | the plugin recorded a peer error (`PeerStatus::error`), or the config was refused (a bad anchor, a world too deep for it, or a spawn point beyond its range among them, §8) |
 | 5 | the session did not start within `--ready-timeout` |
 | 6 | a client's link went `Disconnected` (for example a handshake refused for a different world identity), with the reason in the `[Standin.Exit]` line |
 
@@ -125,7 +125,7 @@ Code 2 and a refused config end the process before the app is built. Every later
 ## 5. Streamed terrain (task 11)
 
 - **`--terrain-seed <U64>`** streams og-terrain's `SeededTerrain` of that seed instead of the box floor: the world is
-  `WorldManifest::new(&terrain, [0; 3], golden)`, the golden hash being chunk (0, 0)'s, through og-brawler's
+  `WorldManifest::new(&terrain, anchor, golden)` (the anchor 0 unless `--anchor`, §8), the golden hash being chunk (0, 0)'s, through og-brawler's
   `WorldConfig::from_manifest`, and the provider goes into `BrawlerTerrain`. Every peer of a session must take the same
   seed: another seed is another world identity.
 - **`--provider-delay <S>`** wraps the provider in `DelayedTerrain`: a chunk the peer requests after its session started
@@ -172,3 +172,18 @@ Code 2 and a refused config end the process before the app is built. Every later
 - **Why:** gate 12's CTRL arm (task 12a) preloads every chunk terrain_walk's walk wants. Its
   targets are (32, 32), (32, 96), (160, 32), (160, 96) and (232, 64): with slot 0 at (58, 58) they cover chunks
   cx −1..2 × cz −1..2, (3, −1..2), (4, 0) and (4, 1), the 22 a streaming run loads, all at tick 0.
+
+## 8. The anchor (task 13)
+
+- **`--anchor <X,Y,Z>`**, only with `--terrain-seed`: the sim frame's origin, f64 world metres, into the manifest
+  (`WorldManifest::new(&terrain, anchor, golden)`); default 0,0,0. Every peer of a session takes the same one: another
+  anchor is another world identity, and the handshake refuses it (exit 6). The stand-in chooses none.
+- **`--anchor-range <M>`**, only with `--terrain-seed`: the anchor-distance limit (`WorldConfig::anchor_range_metres`);
+  default the library's 4000 m. Task 14 sets it.
+- `--spawn-centre` and `--preload-target` stay world metres: with an anchor, move the spawn centre with it. A spawn point
+  beyond the range ends the process at creation with code 4 and `OGB_BEYOND_ANCHOR_RANGE` (18) in `[Standin.Exit]`; an
+  anchor off the chunk grid with `OGB_BAD_ANCHOR` (16); a datum more than 500 m above the terrain's minimum with
+  `OGB_WORLD_TOO_DEEP` (17). Each is seen in task 13's notes.
+- The conversions are the C ABI's, through og-sim's `WorldAnchor` (task 27; `OgbWorld-rationale.md` §12): the stand-in
+  hands world positions in and reads `ogb_pose::world` out, so `[Standin.Trace]` and `[Standin.Pose]` are in world metres
+  at any anchor.

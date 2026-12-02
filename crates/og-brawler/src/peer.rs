@@ -47,6 +47,9 @@ impl Peer {
     /// Creates a peer from `config`; the calling thread becomes its frame thread.
     pub fn create(config: &PeerConfig) -> Result<Peer> {
         ready()?;
+        if let Some(world) = config.world_config() {
+            world.check_reach()?;
+        }
         let mut raw = null_mut();
         let status = match config.world_config() {
             None => unsafe { sys::ogb_peer_create(config.as_raw(), &mut raw) },

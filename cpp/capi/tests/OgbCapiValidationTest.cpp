@@ -613,6 +613,34 @@ TEST_CASE("OgbCapi.CountersTakeTheCoopGateSizeAndFillOnlyItsFields", "[ogb]")
 	CHECK(full.chunks_loaded == 0u);
 }
 
+TEST_CASE("OgbCapi.CountersTakeTheTerrainGateSizeAndFillOnlyItsFields", "[ogb]")
+{
+	PeerHandle server(authorityConfig());
+	constexpr std::uint32_t kTerrainBytes = 104u;
+	static_assert(offsetof(ogb_counters, anchor_range_crossings) == kTerrainBytes,
+		"the anchor counter starts where the B2 gate's 104 bytes ended");
+	std::vector<unsigned char> bytes(sizeof(ogb_counters), 0xABu);
+	ogb_counters header{};
+	header.struct_size = kTerrainBytes;
+	header.abi_version = OGB_ABI_VERSION;
+	std::memcpy(bytes.data(), &header, 8u);
+	CHECK(ogb_peer_counters(server.peer, reinterpret_cast<ogb_counters*>(bytes.data())) == OGB_OK);
+	ogb_counters written{};
+	std::memcpy(&written, bytes.data(), sizeof(written));
+	CHECK(written.struct_size == kTerrainBytes);
+	CHECK(written.chunks_loaded == 0u);
+	for (std::size_t index = kTerrainBytes; index < bytes.size(); ++index)
+	{
+		INFO("byte " << index);
+		CHECK(bytes[index] == 0xABu);
+	}
+	ogb_counters full = prefixed<ogb_counters>();
+	CHECK(ogb_peer_counters(server.peer, &full) == OGB_OK);
+	CHECK(full.struct_size == sizeof(ogb_counters));
+	CHECK(full.anchor_range_crossings == 0u);
+	CHECK(full.reserved2 == 0u);
+}
+
 namespace
 {
 struct ConnectedClientStatuses

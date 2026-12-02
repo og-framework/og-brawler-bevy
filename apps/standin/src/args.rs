@@ -13,9 +13,11 @@ pub const USAGE: &str = "usage:
   FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]
            (the flat box floor; default half extents 15,0.5,15 at 0,-0.5,0)
   TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
-           [--preload-target <X,Z>]...
+           [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>]
            (streams SeededTerrain; --provider-delay holds the chunks requested after the start S seconds;
-           each --preload-target, at most 7, replaces the next spawn slot from slot 1 on)
+           each --preload-target, at most 7, replaces the next spawn slot from slot 1 on; --anchor is the sim
+           frame's origin in world metres, default 0,0,0, the same on server and clients; --anchor-range is the
+           anchor-distance limit, default the library's)
   standin            (prints the ABI version and the backend token)";
 
 /// `--max-players`' range: og-brawler's `hardPlayerCeiling`, the ABI's `max_players` range.
@@ -57,6 +59,8 @@ pub struct Args {
     pub floor_half_extents: Option<[f32; 3]>,
     pub floor_centre: Option<[f32; 3]>,
     pub preload_targets: Vec<[f64; 2]>,
+    pub anchor: [f64; 3],
+    pub anchor_range: Option<f32>,
 }
 
 impl Args {
@@ -91,6 +95,8 @@ impl Args {
             floor_half_extents: None,
             floor_centre: None,
             preload_targets: Vec::new(),
+            anchor: [0.0; 3],
+            anchor_range: None,
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -168,6 +174,18 @@ impl Args {
                         .ok_or_else(|| format!("--provider-delay {text}: not a positive number"))?;
                     args.provider_delay = Some(Duration::from_secs_f64(seconds));
                 }
+                "--anchor" => args.anchor = parse_world_xyz("--anchor", &value()?)?,
+                "--anchor-range" => {
+                    let text = value()?;
+                    args.anchor_range = Some(
+                        text.parse::<f32>()
+                            .ok()
+                            .filter(|metres: &f32| metres.is_finite() && *metres > 0.0)
+                            .ok_or_else(|| {
+                                format!("--anchor-range {text}: not a positive number")
+                            })?,
+                    );
+                }
                 "--spawn-clearance" => {
                     let text = value()?;
                     args.spawn_clearance = text
@@ -184,6 +202,12 @@ impl Args {
         if args.terrain_seed.is_some() && args.floor_given() {
             return Err(
                 "--floor-half-extents and --floor-centre build the flat floor; --terrain-seed streams terrain instead"
+                    .to_owned(),
+            );
+        }
+        if args.terrain_seed.is_none() && (args.anchor != [0.0; 3] || args.anchor_range.is_some()) {
+            return Err(
+                "--anchor and --anchor-range need --terrain-seed: they anchor the streamed world"
                     .to_owned(),
             );
         }
@@ -251,6 +275,23 @@ fn parse_xz(flag: &str, text: &str) -> Result<[f64; 2], String> {
         return Err(bad());
     }
     Ok([x, z])
+}
+
+fn parse_world_xyz(flag: &str, text: &str) -> Result<[f64; 3], String> {
+    let bad = || format!("{flag} {text}: not three finite numbers X,Y,Z");
+    let mut values = [0.0f64; 3];
+    let mut parts = text.split(',');
+    for value in &mut values {
+        *value = parts
+            .next()
+            .and_then(|part| part.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .ok_or_else(bad)?;
+    }
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    Ok(values)
 }
 
 fn parse_xyz(flag: &str, text: &str, positive: bool) -> Result<[f32; 3], String> {
@@ -416,6 +457,44 @@ mod tests {
         assert_eq!(plain.terrain_seed, None);
         assert_eq!(plain.spawn_centre, [0.0, 0.0]);
         assert_eq!(plain.spawn_clearance, DEFAULT_SPAWN_CLEARANCE);
+        assert_eq!(plain.anchor, [0.0; 3]);
+        assert_eq!(plain.anchor_range, None);
+    }
+
+    #[test]
+    fn the_anchor_flags_parse_and_need_the_terrain() {
+        let anchored = parse(&[
+            "--client",
+            "--connect",
+            "127.0.0.1:7001",
+            "--headless",
+            "--terrain-seed",
+            "7",
+            "--anchor",
+            "29952,-3,29952",
+            "--anchor-range",
+            "250",
+        ])
+        .unwrap();
+        assert_eq!(anchored.anchor, [29952.0, -3.0, 29952.0]);
+        assert_eq!(anchored.anchor_range, Some(250.0));
+        let terrain = ["--server", "--port", "7001", "--terrain-seed", "7"];
+        for (flag, value) in [
+            ("--anchor", "1,2"),
+            ("--anchor", "1,2,3,4"),
+            ("--anchor", "1,nan,3"),
+            ("--anchor-range", "0"),
+            ("--anchor-range", "-5"),
+        ] {
+            let mut words = terrain.to_vec();
+            words.extend([flag, value]);
+            assert!(parse(&words).is_err(), "{flag} {value}");
+        }
+        for flag in [["--anchor", "64,0,64"], ["--anchor-range", "100"]] {
+            let mut words = vec!["--server", "--port", "7001"];
+            words.extend(flag);
+            assert!(parse(&words).unwrap_err().contains("--terrain-seed"));
+        }
     }
 
     #[test]

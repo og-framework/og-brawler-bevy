@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use og_brawler::{Error, Peer, PeerConfig, WorldChunk, WorldConfig, chunk_hash};
 use og_terrain::{
-    Chunk, ChunkCoord, FlatTerrain, HeightSamples, RequestError, SampleRect, SeededTerrain,
-    TerrainLayout, TerrainProvider, WorldManifest,
+    Chunk, ChunkCoord, FlatTerrain, HeightSamples, MatchArea, RequestError, SampleRect,
+    SeededTerrain, TerrainLayout, TerrainProvider, TiledTerrain, WorldManifest,
 };
 
 fn world_of(seed: u64) -> (SeededTerrain, WorldConfig) {
@@ -188,4 +188,128 @@ fn a_chunk_whose_holes_or_samples_miscount_is_refused_before_the_ffi_call() {
     let whole = terrain.chunk(wanted[0].coord);
     assert_eq!(peer.offer_chunk(&whole), Ok(()));
     assert_eq!(peer.counters().unwrap().offers_refused, 0);
+}
+
+const TEST_ANCHOR: [f64; 3] = [29952.0, 0.0, 29952.0];
+
+fn anchored_manifest(anchor: [f64; 3]) -> (SeededTerrain, WorldManifest) {
+    let terrain = SeededTerrain::new(7).unwrap();
+    let golden = terrain.chunk(ChunkCoord::ORIGIN).content_hash();
+    let manifest = WorldManifest::new(&terrain, anchor, golden);
+    (terrain, manifest)
+}
+
+#[test]
+fn an_anchor_off_the_chunk_grid_or_too_high_above_the_terrain_is_refused_with_its_code() {
+    let (_, at_test_anchor) = anchored_manifest(TEST_ANCHOR);
+    assert!(WorldConfig::from_manifest(&at_test_anchor).is_ok());
+    for anchor in [
+        [29952.0 + 32.0, 0.0, 29952.0],
+        [29952.0, 0.0, 29952.0 - 1.0],
+        [29952.0, 0.5, 29952.0],
+        [f64::NAN, 0.0, 0.0],
+    ] {
+        let (_, manifest) = anchored_manifest(anchor);
+        assert_eq!(
+            WorldConfig::from_manifest(&manifest).err(),
+            Some(Error::BadAnchor),
+            "{anchor:?}"
+        );
+    }
+    let (terrain, _) = anchored_manifest(TEST_ANCHOR);
+    let min_height = f64::from(terrain.layout().min_height);
+    let deepest = (min_height + 500.0).floor();
+    let (_, park_edge) = anchored_manifest([29952.0, deepest, 29952.0]);
+    assert!(WorldConfig::from_manifest(&park_edge).is_ok());
+    let (_, too_deep) = anchored_manifest([29952.0, deepest + 1.0, 29952.0]);
+    assert_eq!(
+        WorldConfig::from_manifest(&too_deep).err(),
+        Some(Error::WorldTooDeep)
+    );
+}
+
+#[test]
+fn spawn_points_or_a_match_area_beyond_the_anchor_range_are_refused() {
+    let (terrain, mut at_origin) = anchored_manifest(TEST_ANCHOR);
+    at_origin.spawn_points = vec![[20.0, 3.0, 20.0]];
+    assert_eq!(
+        WorldConfig::from_manifest(&at_origin).err(),
+        Some(Error::BeyondAnchorRange)
+    );
+
+    let (_, mut area) = anchored_manifest(TEST_ANCHOR);
+    area.match_area = Some(MatchArea {
+        centre: [29952.0 + 3900.0, 0.0, 29952.0],
+        radius: 50.0,
+    });
+    let world = WorldConfig::from_manifest(&area).unwrap();
+    assert_eq!(world.reach_metres(), 3950.0);
+    assert_eq!(world.anchor(), TEST_ANCHOR);
+    assert_eq!(
+        world.anchor_range_metres(3000.0).identity().err(),
+        Some(Error::BeyondAnchorRange)
+    );
+    assert!(world.anchor_range_metres(0.0).identity().is_ok());
+    area.match_area = Some(MatchArea {
+        centre: [29952.0 + 3900.0, 0.0, 29952.0],
+        radius: 200.0,
+    });
+    assert_eq!(
+        WorldConfig::from_manifest(&area).err(),
+        Some(Error::BeyondAnchorRange)
+    );
+
+    let narrow = world.anchor_range_metres(3000.0);
+    let config = PeerConfig::authority()
+        .unwrap()
+        .bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .world(Some(narrow))
+        .spawn_points_on(&terrain, &[[29972.0, 29972.0]], 3.0)
+        .unwrap();
+    assert_eq!(config.identity().err(), Some(Error::BeyondAnchorRange));
+    assert_eq!(Peer::create(&config).err(), Some(Error::BeyondAnchorRange));
+
+    let config_at_origin = authority(world, &terrain);
+    assert_eq!(
+        config_at_origin.identity().err(),
+        Some(Error::BeyondAnchorRange)
+    );
+    assert_eq!(
+        Peer::create(&config_at_origin).err(),
+        Some(Error::BeyondAnchorRange)
+    );
+}
+
+#[test]
+fn a_peer_at_the_test_anchor_reports_it_and_counts_no_crossing() {
+    let (terrain, manifest) = anchored_manifest(TEST_ANCHOR);
+    let world = WorldConfig::from_manifest(&manifest).unwrap();
+    let config = PeerConfig::authority()
+        .unwrap()
+        .bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .world(Some(world))
+        .spawn_points_on(&terrain, &[[29972.0, 29972.0]], 3.0)
+        .unwrap();
+    let peer = Peer::create(&config).unwrap();
+    assert_eq!(peer.anchor().unwrap(), TEST_ANCHOR);
+    assert_eq!(peer.counters().unwrap().anchor_range_crossings, 0);
+}
+
+#[test]
+fn a_tiled_period_that_divides_468_repeats_the_origin_chunks_at_the_test_anchor() {
+    const ANCHOR_CHUNKS: i32 = 468;
+    assert_eq!(f64::from(ANCHOR_CHUNKS) * 64.0, TEST_ANCHOR[0]);
+    let repeats = |period: u32| {
+        let tiled = TiledTerrain::new(7, period).unwrap();
+        (-2..=2).all(|dx| {
+            (-2..=2).all(|dz| {
+                tiled
+                    .chunk(ChunkCoord::new(ANCHOR_CHUNKS + dx, ANCHOR_CHUNKS + dz))
+                    .samples
+                    == tiled.chunk(ChunkCoord::new(dx, dz)).samples
+            })
+        })
+    };
+    assert!(repeats(3));
+    assert!(!repeats(5));
 }

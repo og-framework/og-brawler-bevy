@@ -125,7 +125,8 @@ checks key on these:
 - **Input:** only scripted input (`LocalScriptedInputs`, indexed by local player, `MAX_LOCAL_PLAYERS` = 4; since task 54
   the C ABI takes indices 0 to 3 and drops, and counts, an index whose local player is not live). Task 17 adds the controls path (`ogb_peer_set_controls`) beside it.
 - **Presentation:** `BrawlerPose` holds the f32 local position, the rotation and the f64 world position. Task 16 maps it
-  to a `Transform` and a model; the anchor (`Peer::anchor`) is 0 in v0.
+  to a `Transform` and a model; the world position is local + the anchor (`Peer::anchor`), added in f64 by the C ABI
+  (`OgbWorld-rationale.md` §12).
 - **Co-op:** task 55 added the local-player set, the entity marks and the two request messages (§9). The keys that
   send the messages, the device rule, the camera's local set and the notice resource are task 57's.
 - **Resim and correction counters:** the C ABI v0 has none (task 4's A5); the scenario reads them from the logs.

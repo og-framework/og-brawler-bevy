@@ -77,6 +77,8 @@ pub struct ogb_counters {
     pub chunks_late: u32,
     pub slot_collisions: u32,
     pub offers_refused: u32,
+    pub anchor_range_crossings: u32,
+    pub reserved2: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -195,7 +197,7 @@ pub struct ogb_world_manifest {
     pub client_lead_ticks: u32,
     pub input_delay_ticks: u32,
     pub margin_ticks: u32,
-    pub reserved0: u32,
+    pub anchor_range_metres: f32,
     pub provider_identity: [u8; 32usize],
 }
 #[repr(C)]
@@ -239,6 +241,9 @@ pub const OGB_NOT_CONNECTED: u32 = 12;
 pub const OGB_NO_LOCAL_PLAYER: u32 = 13;
 pub const OGB_HASH_MISMATCH: u32 = 14;
 pub const OGB_NOT_WANTED: u32 = 15;
+pub const OGB_BAD_ANCHOR: u32 = 16;
+pub const OGB_WORLD_TOO_DEEP: u32 = 17;
+pub const OGB_BEYOND_ANCHOR_RANGE: u32 = 18;
 pub const OGB_ROLE_AUTHORITY: u32 = 1;
 pub const OGB_ROLE_CLIENT: u32 = 2;
 pub const OGB_LOG_INFO: u32 = 0;
@@ -347,7 +352,7 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 104usize];
+    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 112usize];
     ["Alignment of ogb_counters"][::core::mem::align_of::<ogb_counters>() - 8usize];
     ["Offset of field: ogb_counters::struct_size"]
         [::core::mem::offset_of!(ogb_counters, struct_size) - 0usize];
@@ -399,6 +404,10 @@ const _: () = {
         [::core::mem::offset_of!(ogb_counters, slot_collisions) - 96usize];
     ["Offset of field: ogb_counters::offers_refused"]
         [::core::mem::offset_of!(ogb_counters, offers_refused) - 100usize];
+    ["Offset of field: ogb_counters::anchor_range_crossings"]
+        [::core::mem::offset_of!(ogb_counters, anchor_range_crossings) - 104usize];
+    ["Offset of field: ogb_counters::reserved2"]
+        [::core::mem::offset_of!(ogb_counters, reserved2) - 108usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -593,8 +602,8 @@ const _: () = {
         [::core::mem::offset_of!(ogb_world_manifest, input_delay_ticks) - 100usize];
     ["Offset of field: ogb_world_manifest::margin_ticks"]
         [::core::mem::offset_of!(ogb_world_manifest, margin_ticks) - 104usize];
-    ["Offset of field: ogb_world_manifest::reserved0"]
-        [::core::mem::offset_of!(ogb_world_manifest, reserved0) - 108usize];
+    ["Offset of field: ogb_world_manifest::anchor_range_metres"]
+        [::core::mem::offset_of!(ogb_world_manifest, anchor_range_metres) - 108usize];
     ["Offset of field: ogb_world_manifest::provider_identity"]
         [::core::mem::offset_of!(ogb_world_manifest, provider_identity) - 112usize];
 };

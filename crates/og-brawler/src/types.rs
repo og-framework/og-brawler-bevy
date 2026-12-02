@@ -200,6 +200,8 @@ pub struct Counters {
     pub slot_collisions: u32,
     /// Chunk offers refused for a content hash that did not match.
     pub offers_refused: u32,
+    /// Outward crossings of the anchor range by a counted brawler.
+    pub anchor_range_crossings: u32,
 }
 
 impl Counters {
@@ -226,6 +228,7 @@ impl Counters {
             chunks_late: raw.chunks_late,
             slot_collisions: raw.slot_collisions,
             offers_refused: raw.offers_refused,
+            anchor_range_crossings: raw.anchor_range_crossings,
         }
     }
 }

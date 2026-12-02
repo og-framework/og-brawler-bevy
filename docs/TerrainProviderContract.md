@@ -191,7 +191,8 @@ different world is refused at og-net's handshake (`BuildMismatch`), with no wire
 - **`WorldManifest::validate`** refuses an invalid layout (`ManifestError::Layout`), an anchor that is not finite and
   integer (`AnchorNotInteger`), and an anchor whose X or Z is not on the chunk grid measured from the lattice origin
   (`AnchorNotChunkAligned`). The identity does not require a valid manifest.
-- **The byte layout (`WorldManifest::bytes`).** Little-endian, floats as bits: the magic `OGWM`; u32 version 1; the
+- **The byte layout (`WorldManifest::bytes`).** Little-endian, floats as bits, each written as `value + 0.0`, so a −0.0
+  hashes as +0.0 (the C ABI's world identity does the same): the magic `OGWM`; u32 version 1; the
   anchor (3 × f64); `origin_x`, `origin_z` (f64); N (u32); s, `min_height`, `max_height` (f32); the encoding, a u8 tag
   (0 = F32; 1 = U16 followed by scale and offset as f64); the production, a u8 tag (0 = Seeded followed by the seed as
   u64; 1 = Data); `generator_version` (u32); `generator_params_hash` and `golden_chunk_hash` (u64); `grid_k` and
@@ -205,7 +206,8 @@ different world is refused at og-net's handshake (`BuildMismatch`), with no wire
   world manifest's provider identity (`docs/OgbWorld-rationale.md` §3).
 - The tests show the identity changing when the anchor's X moves by one chunk (64 m), with the seed, the generator
   version, the parameter hash, the golden hash, a height bound, K, a spawn point, the match area, a baked hash and the
-  game hash, and they pin one identity.
+  game hash, and they pin one identity. `manifest.rs`' own test shows a −0.0 anchor, origin, match-area centre, spawn
+  point, `min_height` and `max_height` giving the +0.0 manifest's bytes and identity.
 
 ## 9. The provider trait
 

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
-# Streamed terrain through the C ABI (task 11)
+# Streamed terrain through the C ABI (task 11) and the anchored frame (task 13)
 
 For `cpp/capi/OgbWorldStream.h`, the world parts of `cpp/capi/OgbCapi.cpp` and `include/og_brawler.h`,
 `StreamingWorldHost` in `cpp/capi/BrawlerBevyTraits.h`, and the tests `cpp/capi/tests/OgbWorldTest.cpp`,
@@ -28,14 +28,14 @@ no body has been near for the evict delay. The pieces:
 
 | Addition | Shape |
 |---|---|
-| statuses | `OGB_HASH_MISMATCH` (14), `OGB_NOT_WANTED` (15) |
+| statuses | `OGB_HASH_MISMATCH` (14), `OGB_NOT_WANTED` (15); task 13: `OGB_BAD_ANCHOR` (16), `OGB_WORLD_TOO_DEEP` (17), `OGB_BEYOND_ANCHOR_RANGE` (18) (§12) |
 | constants | `OGB_HEIGHTS_F32`, `OGB_HEIGHTS_U16`; `OGB_MAX_TERRAIN_CELLS` 4096, `OGB_MAX_GRID_K` 16, `OGB_MAX_BODIES_PER_SLOT` 4 |
-| `ogb_world_manifest` (144 bytes, with the `struct_size` + `abi_version` prefix) | the anchor (f64 ×3), the lattice origin x and z (f64), the u16 scale and offset (f64), the spacing, the cells per chunk, the height bounds, the encoding, K, the bodies per slot, the kill-plane margin, the three policy tick counts, a reserved 0, and the provider's 32-byte identity |
+| `ogb_world_manifest` (144 bytes, with the `struct_size` + `abi_version` prefix) | the anchor (f64 ×3), the lattice origin x and z (f64), the u16 scale and offset (f64), the spacing, the cells per chunk, the height bounds, the encoding, K, the bodies per slot, the kill-plane margin, the three policy tick counts, `anchor_range_metres` (task 13: version 0's reserved 0, same bytes; 0 means the default, §12), and the provider's 32-byte identity |
 | `ogb_world_chunk` (32-byte list element) | `cx`, `cz`, and the lattice rectangle `i0`, `j0`, `cols`, `rows` |
 | `ogb_world_wanted` (32 bytes; was version 0's 8-byte reserved prefix) | the caller's `chunks` array, `element_size`, `capacity`, the out `count`, a reserved 0 |
 | `ogb_world_released` (32 bytes, new) | the same shape |
 | `ogb_world_offer` (80 bytes; was the 8-byte reserved prefix) | `cx`, `cz`, `cells`, `height_encoding`, `spacing`, `sample_count`, `heights_f32` or `heights_u16` with `u16_scale` and `u16_offset`, `holes` (null or one byte per sample, 0 or 1), the provider's `content_hash` |
-| `ogb_counters` (80 → 104 bytes) | `chunks_added`, `chunks_removed`, `chunks_loaded`, `chunks_late`, `slot_collisions`, `offers_refused` |
+| `ogb_counters` (80 → 104 → 112 bytes) | `chunks_added`, `chunks_removed`, `chunks_loaded`, `chunks_late`, `slot_collisions`, `offers_refused`; task 13: `anchor_range_crossings` and a reserved 0 |
 | `ogb_world_manifest_init(manifest)` | fills the defaults (§5) |
 | `ogb_world_identity(manifest, out[32])` | the world's identity (§3) |
 | `ogb_peer_config_world_identity(config, manifest, out[32])` | the identity `ogb_peer_create_world` gives og-net |
@@ -57,7 +57,8 @@ served. A `static_assert` pins the first appended field of each at byte 8.
 **Pointers in structs.** `ogb_world_wanted`, `ogb_world_released` and `ogb_world_offer` hold pointers, so the header asserts
 a 64-bit target (`sizeof(void*) == 8`). The ABI is x86-64 (design A18; task 73 is Linux x86-64).
 
-**The counters** accept 56, 80 and 104 bytes. With 80, task 54's layout, only those bytes are written.
+**The counters** accept 56, 80, 104 and 112 bytes. With 80, task 54's layout, or 104, task 11's, only those bytes are
+written.
 
 The refusal order is the ABI's (`OgbCapi-rationale.md` §3): handle, thread, pointers, prefix or element size, values, then
 state. `ogb_peer_world_offer` checks the offer's shape (counts, encoding, pointers, finite heights, holes 0 or 1), then the
@@ -75,8 +76,14 @@ per slot; the kill-plane margin; the provider's 32-byte identity. The 32 bytes a
 the byte *k* followed by those bytes: og-terrain's `WorldManifest::identity` widening rule, and the ABI's own.
 
 - **Not in it:** the three policy tick counts. They set G on this peer only; under rule R the entry tick is free, so peers
-  may differ in them, as they may in the co-op fields.
-- **A double zero is written as +0**, so an anchor or origin component of −0.0 does not change the identity.
+  may differ in them, as they may in the co-op fields. Nor `anchor_range_metres`: it refuses a start and counts crossings
+  on this peer only, and changes no simulated value (§12).
+- **The anchor is in it** (D12): a client whose anchor differs from the server's by one chunk is refused at the handshake
+  with `BuildMismatch` (§12).
+- **A zero, double or float, is written as +0** (`canonicalZero`), so a −0 anchor or origin component, height bound
+  or kill-plane margin does not change the identity: og-brawler copies og-terrain's height bounds into the
+  manifest unchanged, and a −0 there must not give a false `BuildMismatch`. The identity test shows −0 against +0 for
+  `min_height`, `max_height` and `kill_plane_margin`.
 - **The provider identity** is og-terrain's `WorldManifest::identity`: the anchor, the whole `TerrainLayout` with the seed,
   the generator version and parameter hash, the golden chunk, the slot scheme, the spawn points, the match area, the baked
   hashes and the game hash (`TerrainProviderContract.md` §8). og-brawler's `WorldConfig::from_manifest` copies it in.
@@ -190,13 +197,14 @@ The Bevy plugin runs steps 2 and 4's host half every frame before the peer's fra
 
 ## 6. The heightfield
 
-- A chunk becomes one `StaticHeightField`: `samplesPerSide` N + 1, the spacing, the f32 heights in og-sim's frame (anchor
-  0, so world Y), the holes when any sample is one. Its translation is the lattice origin + c · N · s per axis, computed in
-  double and narrowed once, with no rotation or scale (task 8's builder refuses either).
+- A chunk becomes one `StaticHeightField`: `samplesPerSide` N + 1, the spacing, the f32 heights in og-sim's frame (each
+  world height minus the anchor's Y, in double, narrowed once), the holes when any sample is one. Its translation is the
+  lattice origin + c · N · s − A per axis, computed in double and narrowed once (`Lattice::chunkCorner`, §12), with no
+  rotation or scale (task 8's builder refuses either).
 - **The quantisation range is per shape** (task 8's ruling): the Jolt builder derives it from each chunk's own heights.
   The seam between two chunks is then about one float32 step at the surface's absolute height: under 0.1 mm only below
-  about 1 km. A world whose height bounds reach beyond 1024 m logs `[Warning][Terrain.Seam]` at creation; task 13's anchor
-  rebases Y.
+  about 1 km. A world whose height bounds reach beyond 1024 m from the anchor's datum logs `[Warning][Terrain.Seam]` at
+  creation; the anchor rebases Y (§12).
 - The shape is in the world category, blocking the six mapped categories, like the floor; its stable key is the batch key.
   The streamed config declares that one layer key, so og-tickdriver's `StreamedStaticSlots` accepts it.
 
@@ -229,13 +237,15 @@ A forward in `SessionRuntime` would make this subclass unnecessary; it is a prod
 
 | Line | When |
 |---|---|
-| `[Terrain.World] role=… cells=… spacing=… origin=x,z heights=min..max encoding=f32\|u16 K=… slots=… bodiesPerSlot=… targets=… startSet=… killPlane=…` | once, at creation |
+| `[Anchor] world=(x,y,z) role=authority\|client range=…` | once, at creation, on every peer, the floor's included (`range=none`, anchor 0) (§12) |
+| `[Terrain.World] role=… cells=… spacing=… origin=x,z heights=min..max encoding=f32\|u16 K=… slots=… bodiesPerSlot=… targets=… startSet=… killPlane=…` | once, at creation; the origin and heights are world values, the kill plane is the sim frame's |
 | `[StaticStream.Guard] …` | once, at creation: og-sim's guard line, every input and the radii |
 | `[Terrain.Chunk] op=add\|remove coord=cx,cz slot=… hash=0x… tick=… nearest=…` | per change; `nearest` is the nearest counted body's distance to the chunk, −1 with none |
 | `[Warning][Terrain.Late] coord=… slot=… tick=… nearest=…` | per onset of a late chunk |
 | `[Warning][Terrain.SlotCollision] coord=… slot=… holder=cx,cz tick=…` | per onset of a refused chunk whose slot is held |
 | `[Warning][Terrain.Offer] refused coord=… reason=hash offered=… recomputed=…` | per offer refused for its hash |
-| `[Terrain.Body] simId=… counted tick=… x=… y=… z=… agreed=…` | when a body first enters the policy (§5); `agreed` is the tick of the agreeing landing that admitted it on a client, `none` on the authority |
+| `[Terrain.Body] simId=… counted tick=… x=… y=… z=… agreed=…` | when a body first enters the policy (§5), at its sim-frame position; `agreed` is the tick of the agreeing landing that admitted it on a client, `none` on the authority |
+| `[Warning][Anchor.Range] simId=… distance=… limit=… tick=…` | per outward crossing of the anchor range by a counted body (§12) |
 | `[Terrain.Horizon] lead=… inputDelay=… configuredLead=… configuredInputDelay=… tick=…` | a client, every 500 frames: the window's largest measures |
 
 og-simulation-jolt's own `[SimHost.Stream] reserved …` and `[SimHost.Stream] slot=… op=…` lines follow each world build and
@@ -244,10 +254,12 @@ each applied change.
 ## 9. The kill plane and the spawn points
 
 - With a world and no kill-plane override, the game's kill plane is the world's minimum height minus `kill_plane_margin`
-  (default 5 m). `BrawlerStdGame` rejects a spawn point at or below the plane plus its 1 m margin; the case
-  `OgbWorld.Session.TheWorldsKillPlaneMarginReachesTheGame` sees it with a 0.5 m margin.
-- The spawn points are the config's, in the sim frame; og-brawler's `PeerConfig::spawn_points_on` places each a clearance
-  above the provider's `height_at`. The standin's terrain_walk spawns 2 m above the rest height: that is the drop.
+  (default 5 m), moved into the sim frame: minus the anchor's Y, in double, narrowed once (`simKillPlaneOf`). An override
+  (`has_kill_plane`) is a world height and moves the same way. `BrawlerStdGame` rejects a spawn point at or below the plane
+  plus its 1 m margin; the case `OgbWorld.Session.TheWorldsKillPlaneMarginReachesTheGame` sees it with a 0.5 m margin.
+- The spawn points are the config's, in world metres (f32, the version 0 field), moved into the sim frame at creation
+  (`simSpawnPoint`); og-brawler's `PeerConfig::spawn_points_on` places each a clearance above the provider's `height_at`.
+  The standin's terrain_walk spawns 2 m above the rest height: that is the drop.
 
 ## 10. The tests
 
@@ -302,7 +314,97 @@ each applied change.
     and the placeholder is gone at its source). It is a wire change, designed first.
   - **The interim limit** (the lead's ruling, 2026-12-01 23:37): a known limit only for runs that cannot hit it, gate 12
     and task 13. Tasks 57, 20, 58 and 24 depend on tasks 11b and 76; task 14 records admission delays at range.
-- **The anchor is 0.** A non-zero anchor is refused until task 13.
+- **A world spawn point is an f32.** `ogb_peer_config` cannot grow (§2), so a spawn point and the kill-plane override
+  arrive as f32 world metres: at 30 km one f32 step is 2 mm, at 100 km 7.8 mm. The move into the sim frame is exact from
+  there; the spawn sits within that step of the value the host meant.
 - **The authority's tick is wall-clock**, not its step count (§5).
 - **No dash.** og-brawler's input has no dash (its `dashSpeed` is static data only, and the input packaging lists dash as a
   post-v1 flag), so terrain_walk walks every edge at the walk speed of 1 m/s.
+
+## 12. The anchored frame (task 13)
+
+The simulation runs in a frame whose origin is the manifest's anchor A, f64 world metres: sim = world − A. Every crossing
+between the two goes through og-sim's `WorldAnchor` (task 27): the subtraction and the addition run in double, and a sim
+value is narrowed to f32 once. Nothing chooses A: it is the manifest's, 0 by default, and the host sets it the same on
+every peer (the standin's `--anchor`).
+
+**The API.**
+
+- `ogb_world_manifest::anchor` (f64 ×3, unchanged in place). X and Z are whole chunks from the lattice origin, Y is an
+  integer datum, every component finite and within 2^24 m (and so is each offset from the origin), else
+  `OGB_BAD_ANCHOR` (16), from `ogb_world_identity`, `ogb_peer_config_world_identity` and `ogb_peer_create_world`. Within
+  2^24 m every integer is exact in f32, which is what keeps a chunk-aligned offset exact.
+- **The park height.** A manifest whose minimum height lies more than 500 m below the anchor's datum
+  (`min_height − A.y < −500`) is refused with `OGB_WORLD_TOO_DEEP` (17). 500 m is the presenter's park snap,
+  `Game::kParkSnap` (−0.5 · `kParkHeight`), read from the game type, so the check moves with it. A parked body (a pooled
+  projectile) sits at the sim frame's (0, −1000, 0) (og-brawler's `brawlerProjectileSimulation::kParkHeight`), and the
+  presenter snaps, rather than blends, a move longer than 500 m (og-sim's `RenderInterpolationParams::snapDistance`);
+  parking and unparking draw no streak only while a live body stays more than 500 m from the park height, above −500 m
+  in the sim frame. The check is on the minimum height as the criterion states, not on the kill plane `min − margin`:
+  with the default 5 m margin a body can fall up to 5 m below −500 m before ring-out.
+- **The anchor range.** `ogb_world_manifest::anchor_range_metres` (f32, byte 108, version 0's `reserved0`) is the limit;
+  0, every version 0 caller's value, means the default 4000 m, which `ogb_world_manifest_init` writes. Non-finite or
+  negative is `OGB_INVALID_ARGUMENT`. Task 14 sets it. It is not in the identity (§3).
+  - **At start:** a config spawn point farther than the limit from A (3-D distance in the sim frame) refuses
+    `ogb_peer_create_world` and `ogb_peer_config_world_identity` with `OGB_BEYOND_ANCHOR_RANGE` (18). og-brawler's
+    `WorldConfig` refuses the same for og-terrain's manifest spawn points and match area (its centre's distance plus its
+    radius), which the C manifest does not carry: in `from_manifest`, `identity`, `PeerConfig::identity` and
+    `Peer::create` (`WorldConfig::reach_metres`).
+  - **While running:** each frame, every counted body (§5) is measured; a body that crosses outward is counted in
+    `ogb_counters::anchor_range_crossings` and logged once, `[Warning][Anchor.Range] simId=… distance=… limit=… tick=…`.
+    It is not refused. A body that comes back inside and crosses again is logged again; a body that drops out of the
+    counted set and reappears beyond the limit is a new crossing (`ogbWorld::AnchorRange`, a per-frame map like
+    `backedSince`'s rebuild).
+- `ogb_peer_anchor(peer, out[3])` returns A (0 for a floor peer).
+- `[Anchor] world=(x,y,z) role=… range=…` is logged at creation on every peer, before the world lines.
+
+**The conversions, and where each happens.**
+
+| What | Direction | Where |
+|---|---|---|
+| a chunk's translation | world → sim | `ogbWorld::Lattice::chunkCorner`: the corner in double, then `WorldAnchor::toSim` (Y at the datum, so 0) |
+| a chunk's heights | world → sim | `Lattice::simHeight`, per sample, in `heightFieldBatch` |
+| the policy's grid (origin, height bounds) | world → sim | `Lattice::grid`, from `chunkCorner(0, 0)` and `simHeight`; so the policy's distances, G and the radii are measured in the sim frame, where its bodies are |
+| the spawn points (game placements, the policy's targets) | world → sim | `simSpawnPoint`, in `gameConfigOf` and `streamerSetupOf` |
+| the kill plane, default or override | world → sim | `simKillPlaneOf` |
+| the seam check's reach | world → sim | `logWorldStart`, through `simHeight` |
+| a pose's `world` | sim → world | `ogb_peer_poses`: `WorldAnchor::toWorld(local)`, f64 |
+| the anchor-distance checks | in the sim frame | `validateWorldRange` (start), `AnchorRange::frame` (running) |
+
+The C side does not narrow a world coordinate to f32 before the subtraction, nor build a pose's `world` without the
+anchor in double (G-12 and G-13 in `OgbCapi-guards.md`). The Bevy plugin
+reads `ogb_pose::world` as its `DVec3` (`BevyOgBrawler-rationale.md`), and the standin traces and checks in world metres,
+so `tools/scenario/terrain_check.py` is unchanged.
+
+**The test anchor and P** (merge M-5). The test anchor is (29952, 0, 29952): 468 chunks of 64 m. terrain_walk runs there
+with `--anchor 29952,0,29952`, its spawn centre moved with it, and SeededTerrain 7 sampled at those world coordinates.
+TiledTerrain's period P must divide 468 = 2² · 3² · 13 so that the chunks at the anchor repeat the origin's; **P = 3**,
+the period og-terrain's own tests and its conformance row already use. og-brawler's
+`a_tiled_period_that_divides_468_repeats_the_origin_chunks_at_the_test_anchor` checks chunk (468 + c) equals chunk c for
+c in ±2 on both axes with P = 3, and differs with P = 5.
+
+**The tests.**
+
+- `OgbWorldTest.cpp`: `AnAnchorThatIsNotChunkAlignedIntegerMetresIsRefusedWithBadAnchor` (aligned anchors up to ±99 968 m
+  with Y 0, −3 and 250 accepted on all three entry points; x or z off the grid, a fraction, NaN, ±∞ and beyond 2^24 m
+  refused; alignment counted from the lattice origin and the spacing; an anchor at 0 with the lattice origin
+  −(2^24 + 64) m refused, at −2^24 m accepted);
+  `AWorldWhoseMinimumHeightLiesMoreThan500MetresBelowTheAnchorsDatumIsRefused` (−500 accepted, −500.25 refused, and the
+  same at datums 492/493 and −500); `ASpawnPointBeyondTheAnchorRangeIsRefusedAtStart` (a 30 km anchor on a map at the
+  origin; the default, 0 → 4000, and set limits); `ChunkOffsetsAreExactInFloatWithin64ChunksOfAnAnchorUpTo100Km` (anchors
+  0, ±29 952, ±99 968; every corner of ±64 chunks equals the double offset exactly, with spacing 1 and with spacing
+  1 + 2⁻¹⁶, whose world corners are not f32-exact; with spacing 1 the policy grid's bounds equal the corners);
+  `APoseRoundTripsWorldToSimToWorldWithinOneUlpOfTheSimValue`; `HeightsAndTheGridAreRebasedOnTheAnchorsDatum`;
+  `TheAnchorRangeCountsEachOutwardCrossingOnce`.
+- `OgbWorldSessionTest.cpp`: `AtAnAnchorAClientDropsOntoTheTerrainAndPosesComeOutInWorldMetres` at (29952, 0, 29952) and
+  (−99968, 3, 99968): the drop and rest of §10 in the sim frame, `world == A + local` (in double) for the own pose on both
+  peers, the two `[Anchor]` lines; `AWalkingBrawlersWorldPositionIsItsLocalOnePlusTheAnchorInDouble` (at −99 968 m the
+  client walks, and every applied own pose, most with an x finer than f32's world step there, has `world == A + local`);
+  `ThePeerReportsItsAnchor`; `AClientWithADifferentAnchorIsRefusedAtTheHandshake`
+  (+64 m in X: `BuildMismatch`, and the two `[Anchor]` lines differ);
+  `ABrawlerThatRoamsBeyondTheAnchorRangeIsCountedAndLoggedOncePerCrossing` (a 30 m range, the client walks out: one
+  crossing on each peer, the client's counter 1).
+- `OgbCapiValidationTest.cpp`: `CountersTakeTheTerrainGateSizeAndFillOnlyItsFields` (104 bytes).
+- og-terrain's `manifest.rs`: `a_negative_zero_hashes_as_positive_zero` (§3's +0 rule, now also og-terrain's: every f64
+  and f32 of `WorldManifest::bytes` is written as `value + 0.0`).
+

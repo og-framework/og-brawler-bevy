@@ -93,21 +93,21 @@ impl WorldManifest {
         out.extend_from_slice(&MANIFEST_MAGIC);
         out.extend_from_slice(&MANIFEST_VERSION.to_le_bytes());
         for value in self.anchor {
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            out.extend_from_slice(&f64_bytes(value));
         }
         let layout = &self.layout;
-        out.extend_from_slice(&layout.origin_x.to_bits().to_le_bytes());
-        out.extend_from_slice(&layout.origin_z.to_bits().to_le_bytes());
+        out.extend_from_slice(&f64_bytes(layout.origin_x));
+        out.extend_from_slice(&f64_bytes(layout.origin_z));
         out.extend_from_slice(&layout.cells_per_chunk.to_le_bytes());
-        out.extend_from_slice(&layout.spacing.to_bits().to_le_bytes());
-        out.extend_from_slice(&layout.min_height.to_bits().to_le_bytes());
-        out.extend_from_slice(&layout.max_height.to_bits().to_le_bytes());
+        out.extend_from_slice(&f32_bytes(layout.spacing));
+        out.extend_from_slice(&f32_bytes(layout.min_height));
+        out.extend_from_slice(&f32_bytes(layout.max_height));
         match layout.encoding {
             HeightEncoding::F32 => out.push(0),
             HeightEncoding::U16 { scale, offset } => {
                 out.push(1);
-                out.extend_from_slice(&scale.to_bits().to_le_bytes());
-                out.extend_from_slice(&offset.to_bits().to_le_bytes());
+                out.extend_from_slice(&f64_bytes(scale));
+                out.extend_from_slice(&f64_bytes(offset));
             }
         }
         match layout.production {
@@ -127,15 +127,15 @@ impl WorldManifest {
             Some(area) => {
                 out.push(1);
                 for value in area.centre {
-                    out.extend_from_slice(&value.to_bits().to_le_bytes());
+                    out.extend_from_slice(&f64_bytes(value));
                 }
-                out.extend_from_slice(&area.radius.to_bits().to_le_bytes());
+                out.extend_from_slice(&f64_bytes(area.radius));
             }
         }
         out.extend_from_slice(&(self.spawn_points.len() as u32).to_le_bytes());
         for point in &self.spawn_points {
             for value in point {
-                out.extend_from_slice(&value.to_bits().to_le_bytes());
+                out.extend_from_slice(&f64_bytes(*value));
             }
         }
         out.extend_from_slice(&(self.baked_package_hashes.len() as u32).to_le_bytes());
@@ -158,5 +158,61 @@ impl WorldManifest {
             *out = fnv1a64(&lane_input).to_le_bytes();
         }
         identity
+    }
+}
+
+fn f64_bytes(value: f64) -> [u8; 8] {
+    (value + 0.0).to_bits().to_le_bytes()
+}
+
+fn f32_bytes(value: f32) -> [u8; 4] {
+    (value + 0.0).to_bits().to_le_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::standin::SeededTerrain;
+
+    #[test]
+    fn a_negative_zero_hashes_as_positive_zero() {
+        let terrain = SeededTerrain::new(7).unwrap();
+        let positive = WorldManifest::new(&terrain, [0.0, 0.0, 0.0], 0);
+        let mut negative = WorldManifest::new(&terrain, [-0.0, -0.0, -0.0], 0);
+        negative.match_area = Some(MatchArea {
+            centre: [-0.0; 3],
+            radius: 8.0,
+        });
+        negative.spawn_points = vec![[-0.0, 1.0, -0.0]];
+        let mut positive_extras = positive.clone();
+        positive_extras.match_area = Some(MatchArea {
+            centre: [0.0; 3],
+            radius: 8.0,
+        });
+        positive_extras.spawn_points = vec![[0.0, 1.0, 0.0]];
+        assert_eq!(negative.validate(), Ok(()));
+        assert_eq!(
+            WorldManifest::new(&terrain, [-0.0, -0.0, -0.0], 0).identity(),
+            positive.identity()
+        );
+        assert_eq!(negative.bytes(), positive_extras.bytes());
+        assert_eq!(negative.identity(), positive_extras.identity());
+        let mut layout_negative = positive.clone();
+        layout_negative.layout.origin_x = -0.0;
+        layout_negative.layout.origin_z = -0.0;
+        assert_eq!(layout_negative.identity(), positive.identity());
+        let mut heights_positive = positive.clone();
+        heights_positive.layout.min_height = 0.0;
+        heights_positive.layout.max_height = 0.0;
+        let mut min_negative = heights_positive.clone();
+        min_negative.layout.min_height = -0.0;
+        assert_eq!(min_negative.bytes(), heights_positive.bytes());
+        let mut max_negative = heights_positive.clone();
+        max_negative.layout.max_height = -0.0;
+        assert_eq!(max_negative.bytes(), heights_positive.bytes());
+        assert_ne!(
+            WorldManifest::new(&terrain, [64.0, 0.0, 0.0], 0).identity(),
+            positive.identity()
+        );
     }
 }

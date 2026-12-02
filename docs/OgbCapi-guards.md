@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # The C ABI's guards
 
-Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp` and `cpp/capi/BrawlerBevyTraits.h`. Each has a tag at its
-site. Ids are never reused.
+Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
+`cpp/capi/BrawlerBevyTraits.h`. Each has a tag at its site. Ids are never reused.
 
 ## G-01 — one `SimulatableOwnerTraits<SimulatableBrawler>` per program
 
@@ -154,6 +154,29 @@ site. Ids are never reused.
   task 11b. The argument is in `OgbWorld-rationale.md` §5, "The interim source".
 - **What breaks if it moves:** the search must cover the whole applied window (64 ticks, more than the cache's 60 slots),
   so the newest agreed tick in it is the cache's newest agreed landing, the value task 75's query returns.
+
+## G-12 — a world coordinate enters the sim frame only through `WorldAnchor::toSim`, in double
+
+- **Site:** `cpp/capi/OgbWorldStream.h`, `Lattice::chunkCorner`, the conversion every chunk translation and the policy
+  grid's origin take; `simHeight`, `simSpawnPoint` and `simKillPlaneOf` follow the same rule (`OgbWorld-rationale.md` §12,
+  the table).
+- **Prohibition:** do not narrow a world coordinate (a chunk corner, a height, a spawn point, the kill plane) to f32 before
+  the anchor is subtracted, and do not skip the subtraction. Every one goes through og-sim's `WorldAnchor::toSim`.
+- **Consequence:** far from the origin, a world f32 has a coarse step (2 mm at 30 km, 7.8 mm at 100 km). Wherever a world
+  value is not f32-exact (a spacing that is not a short binary fraction, a fractional height), a value narrowed first is
+  off by up to half that step, each chunk corner on its own, so the seam between two chunks opens or overlaps. Without the
+  subtraction, the chunks sit A metres from the bodies, and the policy's grid measures the wrong distances.
+- **What catches it:** `OgbWorld.ChunkOffsetsAreExactInFloatWithin64ChunksOfAnAnchorUpTo100Km`.
+
+## G-13 — a pose's `world` is its `local` plus the anchor, added in double
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_poses`, the pose's `world`.
+- **Prohibition:** do not build `ogb_pose::world` from the f32 `local` alone, nor add the anchor in f32. It is og-sim's
+  `WorldAnchor::toWorld(local)`.
+- **Consequence:** without the anchor, a host draws every brawler A metres from its terrain; added in f32, the sum loses
+  the sim value's low bits (one f32 step at 30 km is 2 mm), so `world − A` is no longer `local` and a host that converts
+  back gets another position.
+- **What catches it:** `OgbWorld.Session.AtAnAnchorAClientDropsOntoTheTerrainAndPosesComeOutInWorldMetres`.
 
 ## §R — Retired ids
 
