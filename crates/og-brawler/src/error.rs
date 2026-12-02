@@ -34,6 +34,10 @@ pub enum Error {
     NotConnected,
     /// `OGB_NO_LOCAL_PLAYER`.
     NoLocalPlayer,
+    /// `OGB_HASH_MISMATCH`.
+    HashMismatch,
+    /// `OGB_NOT_WANTED`.
+    NotWanted,
     /// A status code this crate does not name.
     Unknown(sys::ogb_status),
     /// The linked library reports an ABI version other than `OGB_ABI_VERSION`.
@@ -48,7 +52,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {
     /// Every variant that names a C status, in code order.
-    pub const NAMED: [Error; 13] = [
+    pub const NAMED: [Error; 15] = [
         Error::InvalidArgument,
         Error::BadSize,
         Error::BadVersion,
@@ -62,6 +66,8 @@ impl Error {
         Error::LocalPlayerLimit,
         Error::NotConnected,
         Error::NoLocalPlayer,
+        Error::HashMismatch,
+        Error::NotWanted,
     ];
 
     /// The C status this error stands for; `None` for `AbiMismatch`.
@@ -80,6 +86,8 @@ impl Error {
             Error::LocalPlayerLimit => sys::OGB_LOCAL_PLAYER_LIMIT,
             Error::NotConnected => sys::OGB_NOT_CONNECTED,
             Error::NoLocalPlayer => sys::OGB_NO_LOCAL_PLAYER,
+            Error::HashMismatch => sys::OGB_HASH_MISMATCH,
+            Error::NotWanted => sys::OGB_NOT_WANTED,
             Error::Unknown(code) => return Some(code),
             Error::AbiMismatch { .. } => return None,
         };
@@ -102,6 +110,8 @@ impl Error {
             Error::LocalPlayerLimit => "OGB_LOCAL_PLAYER_LIMIT",
             Error::NotConnected => "OGB_NOT_CONNECTED",
             Error::NoLocalPlayer => "OGB_NO_LOCAL_PLAYER",
+            Error::HashMismatch => "OGB_HASH_MISMATCH",
+            Error::NotWanted => "OGB_NOT_WANTED",
             Error::Unknown(_) => "an unknown ogb_status",
             Error::AbiMismatch { .. } => "an ABI version mismatch",
         }

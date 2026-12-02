@@ -97,3 +97,71 @@ site. Ids are never reused.
   was 2, the joiner's, against 1 (`OgbCapi-rationale.md` §11).
 - **What breaks if it moves:** `ogb_peer_start_session` and the opened client's frame both read the own sim id through
   `ownSimIdOf`; a second reader must make the same test.
+
+## G-08 — a client feeds the stream policy its simulated bodies, not its presented poses
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `policyBodies`, the client branch that reads the display snapshot.
+- **Prohibition:** do not feed a client's terrain policy (`ogbWorld::Streamer::frame`) from the presenter's poses
+  (`renderSink().poses()`), as the authority's branch does; take each brawler's root position from the display snapshot's
+  newest simulated state.
+- **Consequence:** rule R is about the simulation's bodies. A client's presenter shows each brawler a frame or more behind
+  its simulation, and shows a newly registered brawler's origin placeholder for one frame after the simulation has taken
+  the authority's state. Fed with that pose, the policy marks the chunk at the origin late (`[Terrain.Late]`), and the
+  scenario's late check fails. Measured: one late chunk at the origin per terrain_walk run, before this branch
+  (`OgbWorld-rationale.md` §5).
+- **What breaks if it moves:** an authority publishes no display snapshot, so its branch must keep the presenter's poses;
+  the two branches are not interchangeable.
+
+## G-09 — a client counts a brawler only once the authority has agreed with its state; keep the latch
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `policyBodies`, the test that skips a brawler that is not yet latched and has no
+  agreement (`authorityAgreed`).
+- **Prohibition:** do not count a client's brawler in the terrain policy before `authorityAgreed` has a value for it, and
+  do not drop the `backedSince` memory that keeps it counted after.
+- **Consequence:** until a correction has fixed it, a client simulates a newly registered brawler from the origin (task
+  55's finding). Counted there, it makes the origin's chunks late (`[Terrain.Late]`), asks the host for them, and can take
+  slots a far spawn's chunks need (K = 8: chunk (8, 8) shares slot 0 with (0, 0)); on terrain higher than y = 0.06 it
+  falls through the ground until the fix. Measured: one `[Terrain.Late]` at the origin per terrain_walk run without the
+  test, and four per join at 100 and 144 Hz frames with a spawn at (400, 400) when an adopted or landed slot admits
+  (F2). An adoption is not enough either: H1 and H2 (`OgbWorld-rationale.md` §5) leave the live state the placeholder's
+  after one.
+- **What breaks if it moves:** the applied window holds only the last `kSessionDisplayWindowTicks` ticks. `backedSince`
+  keeps a brawler counted once it was seen agreed; with the window test alone, a brawler whose window held no agreeing
+  slot in some frame (its landings disagreeing, or none for 64 ticks) would leave the policy for that frame, and every chunk it alone held that no body had come within G
+  of for the evict delay would be removed in that frame (`staticStream::wanted`'s remove rule).
+
+## G-11 — admit on the authority's agreement only: not on an adoption, a landing or a lineage pattern
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `authorityAgreed`, the `AuthorityAgreedKeptPrediction` test.
+- **Prohibition:** do not admit a client's brawler on an `AuthorityAdopted` slot, on any landed correction
+  (`appliedCaptureRef` `Ref` or `Sentinel`), or on a lineage pattern (an adopted slot followed by replayed ones); and do
+  not read any other provenance value than `AuthorityAgreedKeptPrediction`.
+- **Consequence:**
+  - **F2, measured:** the far-spawn case `OgbWorld.Session.AClientCountsItsBrawlerAtAFarSpawnAtHighFrameRates` fails with
+    a landed-slot test (M-landed) or an any-authority-slot test (M-anyslot): four late chunks and the brawler counted at
+    the origin, 7.4 to 8.6 m below it, in four of four runs at 100 and 144 Hz, because a frame reads the window `PA…`
+    (adopted one tick back, the replay not yet run). It passes with this test, at the spawn with no late chunk.
+  - **H1:** an adopted newest slot is the authority's state while the live state is still the placeholder's (a frontier
+    landing in a Stall step).
+  - **H2:** consume-all clears a newer-anchored brawler's anchor while its correction never reaches its live state
+    (og-simulation's `docs/SimulationReconciliation-rationale.md` §11, "consume-all, as shipped"); its window reads
+    `…A R R…`, the pattern rework 1's rule (G-10, retired) admitted. Task 75 pins it.
+- **The interim reader, by ruling.** og-simulation fences the slot-provenance column: `SlotStateProvenance.h` FENCE 2
+  (`:53-71`, no production reader, machine-checked) and its note that a reader outside og-simulation sits outside that
+  check (`:90-91`). The lead's ruling of 2026-12-01 23:37 (Plan A) allows this one read of this one value, until **task
+  11b** moves it to task 75's production query and removes every provenance name from this repository. What bounds H3
+  meanwhile: og-simulation reaches og-brawler-bevy only through a pin move, and the pin move to task 75's source triggers
+  task 11b. The argument is in `OgbWorld-rationale.md` §5, "The interim source".
+- **What breaks if it moves:** the search must cover the whole applied window (64 ticks, more than the cache's 60 slots),
+  so the newest agreed tick in it is the cache's newest agreed landing, the value task 75's query returns.
+
+## §R — Retired ids
+
+⛔ **An id is never reused.** A retired id may be named in prose; it may never again appear as a `⛔G-nn` tag.
+
+### G-10 — RETIRED (task 11, rework 2): an adopted authority state counted once the tick after it was replayed
+
+Rework 1's lineage rule, at the site `authorityAgreed` now holds: admit on `AuthorityAgreedKeptPrediction`, or on `AuthorityAdopted` that is
+the newest tick or is followed by `Replayed`. It infers the live state's lineage from slot provenance, which H1 and H2
+break (`OgbWorld-rationale.md` §5), and it read two values of a fenced column. Replaced by agreement (G-09, G-11). Run as
+a mutant in rework 2, it passes both far-spawn cases, as expected: H2 needs two landings in one receive.

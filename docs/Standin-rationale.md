@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # The stand-in app — rationale
 
-For `apps/standin` (og-brawler-bevy task 6): the headless stand-in host. One process is one peer (design D4): an
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7): the headless stand-in host. One process is one peer (design D4): an
 authority (`--server`) or a client (`--client … --headless`), each a Bevy app of `MinimalPlugins` and `bevy_og_brawler`'s
 plugin (`BevyOgBrawler-rationale.md`). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
@@ -12,9 +12,12 @@ plugin (`BevyOgBrawler-rationale.md`). The scenario harness (`Scenario-rationale
 
 ```
 standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
-        [--max-players <1..8>] [--max-local-players <1..4>]
+        [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
 standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>]
-        [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>]
+        [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
+FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]                                  (§6)
+TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
+         [--preload-target <X,Z>]...                                                             (§5, §7)
 standin
 ```
 
@@ -34,10 +37,11 @@ standin
 With no argument it prints the ABI version, the backend token and the usage, and exits 0 (task 5's check). A malformed
 command line prints the reason and the usage and exits 2.
 
-**The world** is fixed: the C ABI's default floor (a box of half extents (15, 0.5, 15) m centred at (0, −0.5, 0)), the
-authored kill plane, and eight spawn points on a circle of radius 3 m at height 1.2 m, `spawn_00` at (3, 1.2, 0) and
-the next ones in steps of 45° from +x toward +z (`spawn_01` at (2.1213, 1.2, 2.1213)). Every peer of a session must have the same world, because it is part of
-the world identity; only `--seed` varies it from the command line.
+**The world**, with no FLOOR or TERRAIN flag: the C ABI's default floor (a box of half extents (15, 0.5, 15) m centred
+at (0, −0.5, 0)), the authored kill plane, and eight spawn points on a circle of radius 3 m at height 1.2 m, `spawn_00`
+at (3, 1.2, 0) and the next ones in steps of 45° from +x toward +z (`spawn_01` at (2.1213, 1.2, 2.1213)). Every peer of
+a session must have the same world, because it is part of the world identity: `--seed`, the floor (§6), the terrain
+(§5) and the spawn points (§7) all vary it, so every peer of a session takes the same values of them.
 
 **Headless:** `MinimalPlugins` (task pools, frame count, time, schedule runner) with `ScheduleRunnerPlugin::run_loop`
 at 10 ms, which sleeps away the rest of each 10 ms frame: 100 Hz. No window, no renderer. The app enables Bevy's
@@ -91,6 +95,7 @@ frame thread drained it, at most one frame after it was written. The stand-in's 
 | Line | When |
 |---|---|
 | `[Standin.Start] role=… mode=… bind=… seed=xxxx.. max_players=<N/default> max_local_players=<N/default> script_steps=… pid=… args=[…]` | first |
+| `[Standin.Preload] targets=<n> slot0=(x, y, z) kept` | with `--preload-target`, after the config is built and slot 0 is checked (§7) |
 | `[Standin.Ready] role=<Role> port=<bound port> own_sim_id=<N> after=<s>` | the first frame the session runs |
 | `[Standin.Own] sim_id=<N> registered` | a client, the first frame the entity of its local player 0 (`LocalBrawler` index 0) exists |
 | `[Standin.Epoch] epoch=<unix>` | the epoch is known |
@@ -108,7 +113,7 @@ standard output and error in `runs/<tag>/<role>.out.txt`.
 | Code | Cause |
 |---|---|
 | 0 | the script's `quit` (or any clean `AppExit::Success`) |
-| 2 | the command line, the script or the log file was refused |
+| 2 | the command line, the script or the log file was refused, or `--preload-target` would move spawn slot 0 (§7) |
 | 3 | an `OG_CHECK` failure: the C++ side exits at once (og-simulation's `OGAssert.h` under `OG_CHECKS_LIVE`), with the message on standard error |
 | 4 | the plugin recorded a peer error (`PeerStatus::error`), or the config was refused |
 | 5 | the session did not start within `--ready-timeout` |
@@ -116,3 +121,54 @@ standard output and error in `runs/<tag>/<role>.out.txt`.
 
 Code 2 and a refused config end the process before the app is built. Every later exit but code 3 goes through
 `AppExit`, so the plugin's `Last` system stops the peer and logs its counters before the process ends.
+
+## 5. Streamed terrain (task 11)
+
+- **`--terrain-seed <U64>`** streams og-terrain's `SeededTerrain` of that seed instead of the box floor: the world is
+  `WorldManifest::new(&terrain, [0; 3], golden)`, the golden hash being chunk (0, 0)'s, through og-brawler's
+  `WorldConfig::from_manifest`, and the provider goes into `BrawlerTerrain`. Every peer of a session must take the same
+  seed: another seed is another world identity.
+- **`--provider-delay <S>`** wraps the provider in `DelayedTerrain`: a chunk the peer requests after its session started
+  is offered S seconds after the provider produced it, in request order; the start set is not delayed, since the start
+  waits for it. Every release logs `[Standin.ProviderDelay] released coord=… held=…s`, and the arming at the start
+  `[Standin.ProviderDelay] armed delay=…s`. It is the scenario's guard-distance control (`Scenario-rationale.md` §8).
+- **The spawn points** are the eight of the ring around `--spawn-centre <X,Z>` (default 0,0), each `--spawn-clearance <M>`
+  (default 1.2) above the provider's surface (`PeerConfig::spawn_points_on`); `--preload-target` replaces slots 1 to 7 (§7).
+- **`[Standin.Trace] tick=… sim_id=… local=… x=… y=… z=… ground=… gx=… gz=…`**: with terrain (or a floor flag, §6), every peer logs each
+  presented brawler once per 60 Hz tick of its own steady clock from the session's start, with the provider's
+  `height_at` under it and the surface gradient of the lattice triangle it stands over (og's diagonal,
+  `TerrainProviderContract.md` §6). The scenario check reads it (`Scenario-rationale.md` §8). The tick is the peer's own:
+  an authority's counters carry no tick (`OgbWorld-rationale.md` §5).
+
+## 6. The flat floor (task 12a)
+
+- **`--floor-half-extents <X,Y,Z>`** and **`--floor-centre <X,Y,Z>`**, each optional, set the box floor through
+  og-brawler's `PeerConfig::floor`. A value that is not given keeps the C ABI's default (the `ogb_peer_config_init`
+  value the stand-in reads back from the config), so with neither flag the world is §1's, unchanged.
+- **Refused** (exit 2): a value that is not three finite numbers; an extent that is not positive (the C side refuses
+  that config with `OGB_INVALID_ARGUMENT`); and either flag with `--terrain-seed`, because a peer that streams
+  terrain builds no floor (`floorWorldOf` returns an empty world), so the flag would be silently ignored.
+- **The trace:** with a floor flag, every peer logs `[Standin.Trace]` (§5) over the floor: `ground` is the floor's top
+  (centre y + half extent y) where the brawler stands over the box's footprint, edges included, and `none` elsewhere;
+  `gx` and `gz` are 0. With no floor flag the flat world logs no trace, as before.
+- **Why:** gate 12's REF arm (og-brawler-bevy task 12a) walks terrain_walk's path, which ends near x = 92, on task 6's
+  flat world; the default floor ends at x = 15. Gate 12's REF floor is half extents (60, 0.5, 20)
+  at (45, −0.5, 0): its top stays at height 0, and it contains the default floor and the whole path.
+
+## 7. Preload targets (task 12a)
+
+- **`--preload-target <X,Z>`**, repeatable, at most 7, only with `--terrain-seed`: the targets replace the ring's spawn
+  slots from slot 1 on, in order; each is placed `--spawn-clearance` above the provider's surface, like every spawn point
+  (`PeerConfig::spawn_points_on`). The slots after the last target keep the ring's points.
+- **Slot 0 never changes.** After the config is built, the stand-in builds the same command line without its targets
+  and compares the two configs' slot 0, bit for bit; a difference ends the process with exit 2 before the app is built.
+  A match logs `[Standin.Preload]`. A `const` assertion ties the limit 7 to the spawn slots after slot 0.
+- **What the targets do:** the C side makes every spawn point a stream target (`OgbCapi.cpp`'s streamer setup), so a
+  target's chunks within the teleport-target radius (64 m) join the start set, which the session applies before its
+  first step when it holds at most 48 chunks (`OgbWorld-rationale.md` §4). They stay wanted for the whole session: the
+  policy keeps a chunk near a target loaded and never evicts it.
+- **What else changes:** the spawn slots are also og-brawler's ring-out respawn table (`[Ringout.spawnPoints]`), so a
+  brawler that rings out may respawn at a target. The spawn points are part of the world identity (§1).
+- **Why:** gate 12's CTRL arm (task 12a) preloads every chunk terrain_walk's walk wants. Its
+  targets are (32, 32), (32, 96), (160, 32), (160, 96) and (232, 64): with slot 0 at (58, 58) they cover chunks
+  cx −1..2 × cz −1..2, (3, −1..2), (4, 0) and (4, 1), the 22 a streaming run loads, all at tick 0.

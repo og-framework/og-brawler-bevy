@@ -188,6 +188,18 @@ pub struct Counters {
     pub local_inputs_dropped: u32,
     /// Free session seats, once started (authority).
     pub seats_free: u32,
+    /// Terrain chunks inserted into the simulation.
+    pub chunks_added: u32,
+    /// Terrain chunks removed from the simulation.
+    pub chunks_removed: u32,
+    /// Terrain chunks loaded now.
+    pub chunks_loaded: u32,
+    /// Chunks wanted while a body was already within the guard distance.
+    pub chunks_late: u32,
+    /// Chunks refused because their slot was held.
+    pub slot_collisions: u32,
+    /// Chunk offers refused for a content hash that did not match.
+    pub offers_refused: u32,
 }
 
 impl Counters {
@@ -208,6 +220,12 @@ impl Counters {
             local_player_refusals_dropped: raw.local_player_refusals_dropped,
             local_inputs_dropped: raw.local_inputs_dropped,
             seats_free: raw.seats_free,
+            chunks_added: raw.chunks_added,
+            chunks_removed: raw.chunks_removed,
+            chunks_loaded: raw.chunks_loaded,
+            chunks_late: raw.chunks_late,
+            slot_collisions: raw.slot_collisions,
+            offers_refused: raw.offers_refused,
         }
     }
 }

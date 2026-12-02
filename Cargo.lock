@@ -698,6 +698,7 @@ dependencies = [
  "bevy",
  "log",
  "og-brawler",
+ "og-terrain",
 ]
 
 [[package]]
@@ -2065,6 +2066,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "og-brawler-sys",
+ "og-terrain",
  "static_assertions",
 ]
 
@@ -2535,6 +2537,7 @@ dependencies = [
  "bevy_og_brawler",
  "log",
  "og-brawler",
+ "og-terrain",
 ]
 
 [[package]]

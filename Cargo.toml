@@ -21,4 +21,5 @@ publish = false
 [workspace.dependencies]
 og-brawler-sys = { path = "crates/og-brawler-sys" }
 og-brawler = { path = "crates/og-brawler" }
+og-terrain = { path = "crates/og-terrain" }
 cmake = "0.1.58"

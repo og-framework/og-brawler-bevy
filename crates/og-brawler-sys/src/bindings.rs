@@ -71,6 +71,12 @@ pub struct ogb_counters {
     pub local_inputs_dropped: u32,
     pub seats_free: u32,
     pub reserved1: u32,
+    pub chunks_added: u32,
+    pub chunks_removed: u32,
+    pub chunks_loaded: u32,
+    pub chunks_late: u32,
+    pub slot_collisions: u32,
+    pub offers_refused: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -131,15 +137,77 @@ pub struct ogb_palette_data {
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_world_chunk {
+    pub cx: i32,
+    pub cz: i32,
+    pub i0: i64,
+    pub j0: i64,
+    pub cols: u32,
+    pub rows: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct ogb_world_wanted {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub chunks: *mut ogb_world_chunk,
+    pub element_size: u32,
+    pub capacity: u32,
+    pub count: u32,
+    pub reserved0: u32,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct ogb_world_offer {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub cx: i32,
+    pub cz: i32,
+    pub cells: u32,
+    pub height_encoding: u32,
+    pub spacing: f32,
+    pub sample_count: u32,
+    pub heights_f32: *const f32,
+    pub heights_u16: *const u16,
+    pub u16_scale: f64,
+    pub u16_offset: f64,
+    pub holes: *const u8,
+    pub content_hash: u64,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_world_manifest {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub anchor: [f64; 3usize],
+    pub lattice_origin_x: f64,
+    pub lattice_origin_z: f64,
+    pub u16_scale: f64,
+    pub u16_offset: f64,
+    pub spacing: f32,
+    pub cells_per_chunk: u32,
+    pub min_height: f32,
+    pub max_height: f32,
+    pub height_encoding: u32,
+    pub grid_k: u32,
+    pub bodies_per_slot: u32,
+    pub kill_plane_margin: f32,
+    pub client_lead_ticks: u32,
+    pub input_delay_ticks: u32,
+    pub margin_ticks: u32,
+    pub reserved0: u32,
+    pub provider_identity: [u8; 32usize],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ogb_world_released {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub chunks: *mut ogb_world_chunk,
+    pub element_size: u32,
+    pub capacity: u32,
+    pub count: u32,
+    pub reserved0: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -169,6 +237,8 @@ pub const OGB_NOT_IMPLEMENTED: u32 = 10;
 pub const OGB_LOCAL_PLAYER_LIMIT: u32 = 11;
 pub const OGB_NOT_CONNECTED: u32 = 12;
 pub const OGB_NO_LOCAL_PLAYER: u32 = 13;
+pub const OGB_HASH_MISMATCH: u32 = 14;
+pub const OGB_NOT_WANTED: u32 = 15;
 pub const OGB_ROLE_AUTHORITY: u32 = 1;
 pub const OGB_ROLE_CLIENT: u32 = 2;
 pub const OGB_LOG_INFO: u32 = 0;
@@ -207,6 +277,11 @@ pub const OGB_REFUSAL_NOT_SEATED: u32 = 4;
 pub const OGB_REFUSAL_SESSION_FULL: u32 = 5;
 pub const OGB_REFUSAL_PRIMARY_STAYS: u32 = 6;
 pub const OGB_REFUSAL_SPAWN_FAILED: u32 = 8;
+pub const OGB_HEIGHTS_F32: u32 = 1;
+pub const OGB_HEIGHTS_U16: u32 = 2;
+pub const OGB_MAX_TERRAIN_CELLS: u32 = 4096;
+pub const OGB_MAX_GRID_K: u32 = 16;
+pub const OGB_MAX_BODIES_PER_SLOT: u32 = 4;
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
@@ -272,7 +347,7 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 80usize];
+    ["Size of ogb_counters"][::core::mem::size_of::<ogb_counters>() - 104usize];
     ["Alignment of ogb_counters"][::core::mem::align_of::<ogb_counters>() - 8usize];
     ["Offset of field: ogb_counters::struct_size"]
         [::core::mem::offset_of!(ogb_counters, struct_size) - 0usize];
@@ -312,6 +387,18 @@ const _: () = {
         [::core::mem::offset_of!(ogb_counters, seats_free) - 72usize];
     ["Offset of field: ogb_counters::reserved1"]
         [::core::mem::offset_of!(ogb_counters, reserved1) - 76usize];
+    ["Offset of field: ogb_counters::chunks_added"]
+        [::core::mem::offset_of!(ogb_counters, chunks_added) - 80usize];
+    ["Offset of field: ogb_counters::chunks_removed"]
+        [::core::mem::offset_of!(ogb_counters, chunks_removed) - 84usize];
+    ["Offset of field: ogb_counters::chunks_loaded"]
+        [::core::mem::offset_of!(ogb_counters, chunks_loaded) - 88usize];
+    ["Offset of field: ogb_counters::chunks_late"]
+        [::core::mem::offset_of!(ogb_counters, chunks_late) - 92usize];
+    ["Offset of field: ogb_counters::slot_collisions"]
+        [::core::mem::offset_of!(ogb_counters, slot_collisions) - 96usize];
+    ["Offset of field: ogb_counters::offers_refused"]
+        [::core::mem::offset_of!(ogb_counters, offers_refused) - 100usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -403,21 +490,132 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_world_wanted"][::core::mem::size_of::<ogb_world_wanted>() - 8usize];
-    ["Alignment of ogb_world_wanted"][::core::mem::align_of::<ogb_world_wanted>() - 4usize];
+    ["Size of ogb_world_chunk"][::core::mem::size_of::<ogb_world_chunk>() - 32usize];
+    ["Alignment of ogb_world_chunk"][::core::mem::align_of::<ogb_world_chunk>() - 8usize];
+    ["Offset of field: ogb_world_chunk::cx"][::core::mem::offset_of!(ogb_world_chunk, cx) - 0usize];
+    ["Offset of field: ogb_world_chunk::cz"][::core::mem::offset_of!(ogb_world_chunk, cz) - 4usize];
+    ["Offset of field: ogb_world_chunk::i0"][::core::mem::offset_of!(ogb_world_chunk, i0) - 8usize];
+    ["Offset of field: ogb_world_chunk::j0"]
+        [::core::mem::offset_of!(ogb_world_chunk, j0) - 16usize];
+    ["Offset of field: ogb_world_chunk::cols"]
+        [::core::mem::offset_of!(ogb_world_chunk, cols) - 24usize];
+    ["Offset of field: ogb_world_chunk::rows"]
+        [::core::mem::offset_of!(ogb_world_chunk, rows) - 28usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_world_wanted"][::core::mem::size_of::<ogb_world_wanted>() - 32usize];
+    ["Alignment of ogb_world_wanted"][::core::mem::align_of::<ogb_world_wanted>() - 8usize];
     ["Offset of field: ogb_world_wanted::struct_size"]
         [::core::mem::offset_of!(ogb_world_wanted, struct_size) - 0usize];
     ["Offset of field: ogb_world_wanted::abi_version"]
         [::core::mem::offset_of!(ogb_world_wanted, abi_version) - 4usize];
+    ["Offset of field: ogb_world_wanted::chunks"]
+        [::core::mem::offset_of!(ogb_world_wanted, chunks) - 8usize];
+    ["Offset of field: ogb_world_wanted::element_size"]
+        [::core::mem::offset_of!(ogb_world_wanted, element_size) - 16usize];
+    ["Offset of field: ogb_world_wanted::capacity"]
+        [::core::mem::offset_of!(ogb_world_wanted, capacity) - 20usize];
+    ["Offset of field: ogb_world_wanted::count"]
+        [::core::mem::offset_of!(ogb_world_wanted, count) - 24usize];
+    ["Offset of field: ogb_world_wanted::reserved0"]
+        [::core::mem::offset_of!(ogb_world_wanted, reserved0) - 28usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_world_offer"][::core::mem::size_of::<ogb_world_offer>() - 8usize];
-    ["Alignment of ogb_world_offer"][::core::mem::align_of::<ogb_world_offer>() - 4usize];
+    ["Size of ogb_world_offer"][::core::mem::size_of::<ogb_world_offer>() - 80usize];
+    ["Alignment of ogb_world_offer"][::core::mem::align_of::<ogb_world_offer>() - 8usize];
     ["Offset of field: ogb_world_offer::struct_size"]
         [::core::mem::offset_of!(ogb_world_offer, struct_size) - 0usize];
     ["Offset of field: ogb_world_offer::abi_version"]
         [::core::mem::offset_of!(ogb_world_offer, abi_version) - 4usize];
+    ["Offset of field: ogb_world_offer::cx"][::core::mem::offset_of!(ogb_world_offer, cx) - 8usize];
+    ["Offset of field: ogb_world_offer::cz"]
+        [::core::mem::offset_of!(ogb_world_offer, cz) - 12usize];
+    ["Offset of field: ogb_world_offer::cells"]
+        [::core::mem::offset_of!(ogb_world_offer, cells) - 16usize];
+    ["Offset of field: ogb_world_offer::height_encoding"]
+        [::core::mem::offset_of!(ogb_world_offer, height_encoding) - 20usize];
+    ["Offset of field: ogb_world_offer::spacing"]
+        [::core::mem::offset_of!(ogb_world_offer, spacing) - 24usize];
+    ["Offset of field: ogb_world_offer::sample_count"]
+        [::core::mem::offset_of!(ogb_world_offer, sample_count) - 28usize];
+    ["Offset of field: ogb_world_offer::heights_f32"]
+        [::core::mem::offset_of!(ogb_world_offer, heights_f32) - 32usize];
+    ["Offset of field: ogb_world_offer::heights_u16"]
+        [::core::mem::offset_of!(ogb_world_offer, heights_u16) - 40usize];
+    ["Offset of field: ogb_world_offer::u16_scale"]
+        [::core::mem::offset_of!(ogb_world_offer, u16_scale) - 48usize];
+    ["Offset of field: ogb_world_offer::u16_offset"]
+        [::core::mem::offset_of!(ogb_world_offer, u16_offset) - 56usize];
+    ["Offset of field: ogb_world_offer::holes"]
+        [::core::mem::offset_of!(ogb_world_offer, holes) - 64usize];
+    ["Offset of field: ogb_world_offer::content_hash"]
+        [::core::mem::offset_of!(ogb_world_offer, content_hash) - 72usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_world_manifest"][::core::mem::size_of::<ogb_world_manifest>() - 144usize];
+    ["Alignment of ogb_world_manifest"][::core::mem::align_of::<ogb_world_manifest>() - 8usize];
+    ["Offset of field: ogb_world_manifest::struct_size"]
+        [::core::mem::offset_of!(ogb_world_manifest, struct_size) - 0usize];
+    ["Offset of field: ogb_world_manifest::abi_version"]
+        [::core::mem::offset_of!(ogb_world_manifest, abi_version) - 4usize];
+    ["Offset of field: ogb_world_manifest::anchor"]
+        [::core::mem::offset_of!(ogb_world_manifest, anchor) - 8usize];
+    ["Offset of field: ogb_world_manifest::lattice_origin_x"]
+        [::core::mem::offset_of!(ogb_world_manifest, lattice_origin_x) - 32usize];
+    ["Offset of field: ogb_world_manifest::lattice_origin_z"]
+        [::core::mem::offset_of!(ogb_world_manifest, lattice_origin_z) - 40usize];
+    ["Offset of field: ogb_world_manifest::u16_scale"]
+        [::core::mem::offset_of!(ogb_world_manifest, u16_scale) - 48usize];
+    ["Offset of field: ogb_world_manifest::u16_offset"]
+        [::core::mem::offset_of!(ogb_world_manifest, u16_offset) - 56usize];
+    ["Offset of field: ogb_world_manifest::spacing"]
+        [::core::mem::offset_of!(ogb_world_manifest, spacing) - 64usize];
+    ["Offset of field: ogb_world_manifest::cells_per_chunk"]
+        [::core::mem::offset_of!(ogb_world_manifest, cells_per_chunk) - 68usize];
+    ["Offset of field: ogb_world_manifest::min_height"]
+        [::core::mem::offset_of!(ogb_world_manifest, min_height) - 72usize];
+    ["Offset of field: ogb_world_manifest::max_height"]
+        [::core::mem::offset_of!(ogb_world_manifest, max_height) - 76usize];
+    ["Offset of field: ogb_world_manifest::height_encoding"]
+        [::core::mem::offset_of!(ogb_world_manifest, height_encoding) - 80usize];
+    ["Offset of field: ogb_world_manifest::grid_k"]
+        [::core::mem::offset_of!(ogb_world_manifest, grid_k) - 84usize];
+    ["Offset of field: ogb_world_manifest::bodies_per_slot"]
+        [::core::mem::offset_of!(ogb_world_manifest, bodies_per_slot) - 88usize];
+    ["Offset of field: ogb_world_manifest::kill_plane_margin"]
+        [::core::mem::offset_of!(ogb_world_manifest, kill_plane_margin) - 92usize];
+    ["Offset of field: ogb_world_manifest::client_lead_ticks"]
+        [::core::mem::offset_of!(ogb_world_manifest, client_lead_ticks) - 96usize];
+    ["Offset of field: ogb_world_manifest::input_delay_ticks"]
+        [::core::mem::offset_of!(ogb_world_manifest, input_delay_ticks) - 100usize];
+    ["Offset of field: ogb_world_manifest::margin_ticks"]
+        [::core::mem::offset_of!(ogb_world_manifest, margin_ticks) - 104usize];
+    ["Offset of field: ogb_world_manifest::reserved0"]
+        [::core::mem::offset_of!(ogb_world_manifest, reserved0) - 108usize];
+    ["Offset of field: ogb_world_manifest::provider_identity"]
+        [::core::mem::offset_of!(ogb_world_manifest, provider_identity) - 112usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_world_released"][::core::mem::size_of::<ogb_world_released>() - 32usize];
+    ["Alignment of ogb_world_released"][::core::mem::align_of::<ogb_world_released>() - 8usize];
+    ["Offset of field: ogb_world_released::struct_size"]
+        [::core::mem::offset_of!(ogb_world_released, struct_size) - 0usize];
+    ["Offset of field: ogb_world_released::abi_version"]
+        [::core::mem::offset_of!(ogb_world_released, abi_version) - 4usize];
+    ["Offset of field: ogb_world_released::chunks"]
+        [::core::mem::offset_of!(ogb_world_released, chunks) - 8usize];
+    ["Offset of field: ogb_world_released::element_size"]
+        [::core::mem::offset_of!(ogb_world_released, element_size) - 16usize];
+    ["Offset of field: ogb_world_released::capacity"]
+        [::core::mem::offset_of!(ogb_world_released, capacity) - 20usize];
+    ["Offset of field: ogb_world_released::count"]
+        [::core::mem::offset_of!(ogb_world_released, count) - 24usize];
+    ["Offset of field: ogb_world_released::reserved0"]
+        [::core::mem::offset_of!(ogb_world_released, reserved0) - 28usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -432,6 +630,33 @@ const _: () = {
     ["Offset of field: ogb_local_player::refusal_serial"]
         [::core::mem::offset_of!(ogb_local_player, refusal_serial) - 12usize];
 };
+impl Default for ogb_world_wanted {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_world_offer {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_world_released {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
 unsafe extern "C" {
     pub fn ogb_abi_version() -> u32;
     pub fn ogb_backend_token(out: *mut ::core::ffi::c_char, capacity: u32) -> u32;
@@ -509,4 +734,24 @@ unsafe extern "C" {
         out_add: *mut *const ::core::ffi::c_char,
         out_remove: *mut *const ::core::ffi::c_char,
     ) -> ogb_status;
+    pub fn ogb_world_manifest_init(manifest: *mut ogb_world_manifest) -> ogb_status;
+    pub fn ogb_world_identity(
+        manifest: *const ogb_world_manifest,
+        out_identity: *mut u8,
+    ) -> ogb_status;
+    pub fn ogb_peer_config_world_identity(
+        config: *const ogb_peer_config,
+        manifest: *const ogb_world_manifest,
+        out_identity: *mut u8,
+    ) -> ogb_status;
+    pub fn ogb_peer_create_world(
+        config: *const ogb_peer_config,
+        manifest: *const ogb_world_manifest,
+        out_peer: *mut *mut ogb_peer,
+    ) -> ogb_status;
+    pub fn ogb_peer_world_released(
+        peer: *mut ogb_peer,
+        out_released: *mut ogb_world_released,
+    ) -> ogb_status;
+    pub fn ogb_world_chunk_hash(offer: *const ogb_world_offer, out_hash: *mut u64) -> ogb_status;
 }

@@ -2,6 +2,7 @@
 // docs/Standin-rationale.md
 
 mod args;
+mod delayed;
 mod file_log;
 mod script;
 
@@ -9,24 +10,30 @@ use std::fs;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::prelude::*;
 use bevy_og_brawler::{
-    Brawler, BrawlerPose, LocalBrawler, LocalScriptedInputs, OgBrawlerPlugin, OgBrawlerSystems,
-    PeerStatus, RequestLocalPlayerJoin, RequestLocalPlayerLeave,
+    Brawler, BrawlerPose, BrawlerTerrain, LocalBrawler, LocalScriptedInputs, OgBrawlerPlugin,
+    OgBrawlerSystems, PeerStatus, RequestLocalPlayerJoin, RequestLocalPlayerLeave,
 };
-use og_brawler::{LinkState, PeerConfig, Role};
+use og_brawler::{LinkState, PeerConfig, Role, WorldConfig};
+use og_terrain::{ChunkCoord, SeededTerrain, TerrainProvider, WorldManifest};
 
-use crate::args::{Args, Mode, USAGE};
+use crate::args::{Args, MAX_PRELOAD_TARGETS, Mode, USAGE};
 use crate::script::{Command, Script, input_of, tick_at};
 
 const LOG_TARGET: &str = "standin";
 const FRAME: Duration = Duration::from_millis(10);
+const SPAWN_SLOTS: usize = 8;
 const SPAWN_RADIUS: f32 = 3.0;
 const SPAWN_HEIGHT: f32 = 1.2;
 const POSE_EVERY_TICKS: u32 = 5;
+
+const _: () = assert!(MAX_PRELOAD_TARGETS == SPAWN_SLOTS - 1);
 
 const EXIT_USAGE: u8 = 2;
 const EXIT_DISCONNECTED: u8 = 6;
@@ -51,10 +58,10 @@ struct Watch {
     exiting: bool,
 }
 
-fn spawn_points() -> [[f32; 3]; 8] {
-    let mut points = [[0.0; 3]; 8];
+fn spawn_points() -> [[f32; 3]; SPAWN_SLOTS] {
+    let mut points = [[0.0; 3]; SPAWN_SLOTS];
     for (index, point) in points.iter_mut().enumerate() {
-        let angle = core::f32::consts::TAU * index as f32 / 8.0;
+        let angle = core::f32::consts::TAU * index as f32 / SPAWN_SLOTS as f32;
         *point = [
             SPAWN_RADIUS * angle.cos(),
             SPAWN_HEIGHT,
@@ -64,7 +71,26 @@ fn spawn_points() -> [[f32; 3]; 8] {
     points
 }
 
-fn peer_config(args: &Args) -> og_brawler::Result<PeerConfig> {
+fn terrain_spawn_points(centre: [f64; 2], targets: &[[f64; 2]]) -> [[f64; 2]; SPAWN_SLOTS] {
+    let mut points = [[0.0; 2]; SPAWN_SLOTS];
+    for (point, [x, _, z]) in points.iter_mut().zip(spawn_points()) {
+        *point = [centre[0] + f64::from(x), centre[1] + f64::from(z)];
+    }
+    for (point, target) in points[1..].iter_mut().zip(targets) {
+        *point = *target;
+    }
+    points
+}
+
+fn terrain_world(seed: u64) -> og_brawler::Result<(SeededTerrain, WorldConfig)> {
+    let terrain = SeededTerrain::new(seed).map_err(|_| og_brawler::Error::InvalidArgument)?;
+    let golden = terrain.chunk(ChunkCoord::ORIGIN).content_hash();
+    let manifest = WorldManifest::new(&terrain, [0.0; 3], golden);
+    let world = WorldConfig::from_manifest(&manifest)?;
+    Ok((terrain, world))
+}
+
+fn peer_config(args: &Args) -> og_brawler::Result<(PeerConfig, Option<SeededTerrain>)> {
     let config = match args.mode {
         Mode::Server { port } => PeerConfig::authority()?.bind(SocketAddrV4::new(args.bind, port)),
         Mode::Client { server } => {
@@ -81,7 +107,186 @@ fn peer_config(args: &Args) -> og_brawler::Result<PeerConfig> {
     if let Some(count) = args.max_local_players {
         config = config.max_local_players_per_connection(count);
     }
-    Ok(config)
+    if args.floor_given() {
+        let raw = config.as_raw();
+        config = config.floor(
+            args.floor_centre.unwrap_or(raw.floor_center),
+            args.floor_half_extents.unwrap_or(raw.floor_half_extents),
+        );
+    }
+    let Some(seed) = args.terrain_seed else {
+        return Ok((config, None));
+    };
+    let (terrain, world) = terrain_world(seed)?;
+    let config = config.world(Some(world)).spawn_points_on(
+        &terrain,
+        &terrain_spawn_points(args.spawn_centre, &args.preload_targets),
+        args.spawn_clearance,
+    )?;
+    Ok((config, Some(terrain)))
+}
+
+fn check_slot_zero(args: &Args, config: &PeerConfig) -> Result<(), String> {
+    if args.preload_targets.is_empty() {
+        return Ok(());
+    }
+    let ring = Args {
+        preload_targets: Vec::new(),
+        ..args.clone()
+    };
+    let (ring_config, _) =
+        peer_config(&ring).map_err(|error| format!("the ring config: {error}"))?;
+    let (placed, kept) = (
+        config.as_raw().spawn_points[0],
+        ring_config.as_raw().spawn_points[0],
+    );
+    if placed != kept {
+        return Err(format!(
+            "--preload-target moved spawn slot 0, client 1's spawn: {placed:?} instead of {kept:?}"
+        ));
+    }
+    log::info!(
+        target: LOG_TARGET,
+        "[Standin.Preload] targets={} slot0=({:.4}, {:.4}, {:.4}) kept",
+        args.preload_targets.len(),
+        placed[0],
+        placed[1],
+        placed[2]
+    );
+    Ok(())
+}
+
+#[derive(Resource)]
+struct FlatFloor {
+    top: f32,
+    min: [f64; 2],
+    max: [f64; 2],
+}
+
+impl FlatFloor {
+    fn of(config: &PeerConfig) -> FlatFloor {
+        let raw = config.as_raw();
+        let (centre, half) = (raw.floor_center, raw.floor_half_extents);
+        FlatFloor {
+            top: centre[1] + half[1],
+            min: [
+                f64::from(centre[0]) - f64::from(half[0]),
+                f64::from(centre[2]) - f64::from(half[2]),
+            ],
+            max: [
+                f64::from(centre[0]) + f64::from(half[0]),
+                f64::from(centre[2]) + f64::from(half[2]),
+            ],
+        }
+    }
+
+    fn height_at(&self, x: f64, z: f64) -> Option<f32> {
+        ((self.min[0]..=self.max[0]).contains(&x) && (self.min[1]..=self.max[1]).contains(&z))
+            .then_some(self.top)
+    }
+}
+
+#[derive(Resource, Default)]
+struct TraceRun {
+    started: Option<Instant>,
+    tick: Option<u32>,
+}
+
+fn surface_slope(provider: &dyn TerrainProvider, x: f64, z: f64) -> Option<(f64, f64)> {
+    let layout = provider.layout();
+    let spacing = f64::from(layout.spacing);
+    let gx = (x - layout.origin_x) / spacing;
+    let gz = (z - layout.origin_z) / spacing;
+    let (i, j) = (gx.floor(), gz.floor());
+    let (fx, fz) = (gx - i, gz - j);
+    let corner = |di: f64, dj: f64| {
+        provider
+            .height_at(
+                layout.origin_x + (i + di) * spacing,
+                layout.origin_z + (j + dj) * spacing,
+            )
+            .map(f64::from)
+    };
+    let (h00, h10, h01, h11) = (
+        corner(0.0, 0.0)?,
+        corner(1.0, 0.0)?,
+        corner(0.0, 1.0)?,
+        corner(1.0, 1.0)?,
+    );
+    let (dx, dz) = if fz >= fx {
+        (h11 - h01, h01 - h00)
+    } else {
+        (h10 - h00, h11 - h10)
+    };
+    Some((dx / spacing, dz / spacing))
+}
+
+#[derive(Resource)]
+struct ProviderArm {
+    armed: Arc<AtomicBool>,
+    delay: Duration,
+}
+
+fn arm_provider_delay(arm: Option<Res<ProviderArm>>, status: Res<PeerStatus>) {
+    let Some(arm) = arm else {
+        return;
+    };
+    if status.started() && !arm.armed.swap(true, Ordering::Relaxed) {
+        log::info!(
+            target: LOG_TARGET,
+            "[Standin.ProviderDelay] armed delay={:.3}s",
+            arm.delay.as_secs_f64()
+        );
+    }
+}
+
+fn log_trace(
+    mut trace: ResMut<TraceRun>,
+    status: Res<PeerStatus>,
+    terrain: Option<NonSend<BrawlerTerrain>>,
+    floor: Option<Res<FlatFloor>>,
+    brawlers: Query<(&Brawler, &BrawlerPose)>,
+) {
+    if terrain.is_none() && floor.is_none() {
+        return;
+    }
+    if !status.started() {
+        return;
+    }
+    let started = *trace.started.get_or_insert_with(Instant::now);
+    let tick = (started.elapsed().as_secs_f64() * script::TICKS_PER_SECOND).floor() as u32;
+    if trace.tick == Some(tick) {
+        return;
+    }
+    trace.tick = Some(tick);
+    let mut listed: Vec<_> = brawlers.iter().filter(|(_, pose)| pose.applied).collect();
+    listed.sort_by_key(|(brawler, _)| brawler.sim_id);
+    for (brawler, pose) in listed {
+        let (x, z) = (pose.world.x, pose.world.z);
+        let (ground, (gx, gz)) = match (&terrain, &floor) {
+            (Some(terrain), _) => {
+                let provider = terrain.provider();
+                (
+                    provider.height_at(x, z),
+                    surface_slope(provider, x, z).unwrap_or((f64::NAN, f64::NAN)),
+                )
+            }
+            (None, Some(floor)) => (floor.height_at(x, z), (0.0, 0.0)),
+            (None, None) => return,
+        };
+        log::info!(
+            target: LOG_TARGET,
+            "[Standin.Trace] tick={tick} sim_id={} local={} x={:.4} y={:.4} z={:.4} ground={} gx={:.5} gz={:.5}",
+            brawler.sim_id,
+            u8::from(brawler.is_local),
+            x,
+            pose.world.y,
+            z,
+            ground.map_or_else(|| "none".to_owned(), |ground| format!("{ground:.4}")),
+            gx,
+            gz
+        );
+    }
 }
 
 fn read_epoch(path: &Path) -> Option<f64> {
@@ -302,14 +507,20 @@ fn main() -> ExitCode {
         std::process::id(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
-    let config = match peer_config(&args) {
-        Ok(config) => config,
+    let (config, terrain) = match peer_config(&args) {
+        Ok(built) => built,
         Err(error) => {
             log::error!(target: LOG_TARGET, "[Standin.Exit] code={EXIT_PEER_ERROR} cause=config {error}");
             log::logger().flush();
             return ExitCode::from(EXIT_PEER_ERROR);
         }
     };
+    if let Err(error) = check_slot_zero(&args, &config) {
+        log::error!(target: LOG_TARGET, "[Standin.Exit] code={EXIT_USAGE} cause={error}");
+        log::logger().flush();
+        eprintln!("standin: {error}");
+        return ExitCode::from(EXIT_USAGE);
+    }
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(FRAME)))
@@ -328,11 +539,31 @@ fn main() -> ExitCode {
             own_seen: false,
             exiting: false,
         })
+        .init_resource::<TraceRun>()
         .add_systems(First, run_script)
         .add_systems(
             Update,
-            (watch_peer, log_poses).after(OgBrawlerSystems::Present),
+            (watch_peer, log_poses, log_trace).after(OgBrawlerSystems::Present),
         );
+    match (terrain, args.provider_delay) {
+        (Some(terrain), Some(delay)) => {
+            let armed = Arc::new(AtomicBool::new(false));
+            app.insert_non_send(BrawlerTerrain::new(delayed::DelayedTerrain::new(
+                terrain,
+                delay,
+                armed.clone(),
+            )))
+            .insert_resource(ProviderArm { armed, delay })
+            .add_systems(Update, arm_provider_delay.after(OgBrawlerSystems::Present));
+        }
+        (Some(terrain), None) => {
+            app.insert_non_send(BrawlerTerrain::new(terrain));
+        }
+        (None, _) => {}
+    }
+    if args.floor_given() {
+        app.insert_resource(FlatFloor::of(&config));
+    }
     let exit = app.run();
     drop(app);
     let code = match exit {
@@ -342,4 +573,24 @@ fn main() -> ExitCode {
     log::info!(target: LOG_TARGET, "[Standin.End] exit={code}");
     log::logger().flush();
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preload_targets_fill_the_slots_after_slot_zero() {
+        let ring = terrain_spawn_points([55.0, 58.0], &[]);
+        assert_eq!(ring[0], [58.0, 58.0]);
+        let targets = [[32.0, 32.0], [232.0, 64.0]];
+        let plan = terrain_spawn_points([55.0, 58.0], &targets);
+        assert_eq!(plan[0], ring[0]);
+        assert_eq!(&plan[1..3], &targets[..]);
+        assert_eq!(&plan[3..], &ring[3..]);
+        let full = [[1.0, 1.0]; MAX_PRELOAD_TARGETS];
+        let plan = terrain_spawn_points([55.0, 58.0], &full);
+        assert_eq!(plan[0], ring[0]);
+        assert_eq!(&plan[1..], &full[..]);
+    }
 }

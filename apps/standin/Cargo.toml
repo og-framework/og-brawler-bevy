@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 og-brawler.workspace = true
+og-terrain.workspace = true
 bevy_og_brawler = { path = "../../crates/bevy_og_brawler" }
 bevy = { version = "=0.19.1", default-features = false, features = ["std", "multi_threaded"] }
 log = "0.4.35"

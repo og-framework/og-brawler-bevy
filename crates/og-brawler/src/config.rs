@@ -4,16 +4,19 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use og_brawler_sys as sys;
+use og_terrain::TerrainProvider;
 use static_assertions::assert_impl_all;
 
-use crate::error::{Result, check};
+use crate::error::{Error, Result, check};
 use crate::ready;
 use crate::types::Role;
+use crate::world::WorldConfig;
 
 /// A peer's configuration: version 0's `ogb_peer_config`, filled with the library's defaults and changed by builder calls.
 #[derive(Debug, Clone, Copy)]
 pub struct PeerConfig {
     raw: sys::ogb_peer_config,
+    world: Option<WorldConfig>,
 }
 
 assert_impl_all!(PeerConfig: Send, Sync);
@@ -33,7 +36,7 @@ impl PeerConfig {
         ready()?;
         let mut raw = sys::ogb_peer_config::default();
         check(unsafe { sys::ogb_peer_config_init(&mut raw, role.raw()) })?;
-        Ok(PeerConfig { raw })
+        Ok(PeerConfig { raw, world: None })
     }
 
     /// The address and port to bind; port 0 asks for an ephemeral port.
@@ -85,6 +88,33 @@ impl PeerConfig {
         self
     }
 
+    /// The spawn points at `points` (x, z), each `clearance` metres above `provider`'s surface there.
+    pub fn spawn_points_on(
+        self,
+        provider: &dyn TerrainProvider,
+        points: &[[f64; 2]],
+        clearance: f32,
+    ) -> Result<PeerConfig> {
+        let mut placed = Vec::with_capacity(points.len());
+        for &[x, z] in points {
+            let ground = provider.height_at(x, z).ok_or(Error::InvalidArgument)?;
+            placed.push([x as f32, ground + clearance, z as f32]);
+        }
+        Ok(self.spawn_points(&placed))
+    }
+
+    /// Streams the terrain of `world` instead of the box floor; `None` keeps the floor.
+    #[must_use]
+    pub fn world(mut self, world: Option<WorldConfig>) -> PeerConfig {
+        self.world = world;
+        self
+    }
+
+    /// The streamed-terrain world, if any.
+    pub fn world_config(&self) -> Option<&WorldConfig> {
+        self.world.as_ref()
+    }
+
     /// The ring-out kill plane height, metres; `None` keeps og-brawler's authored plane.
     #[must_use]
     pub fn kill_plane(mut self, height: Option<f32>) -> PeerConfig {
@@ -128,7 +158,16 @@ impl PeerConfig {
     /// The 32-byte world identity `Peer::create` would give og-net for this config.
     pub fn identity(&self) -> Result<[u8; 32]> {
         let mut identity = [0u8; sys::OGB_WORLD_IDENTITY_BYTES as usize];
-        check(unsafe { sys::ogb_peer_config_identity(&self.raw, identity.as_mut_ptr()) })?;
+        check(match &self.world {
+            None => unsafe { sys::ogb_peer_config_identity(&self.raw, identity.as_mut_ptr()) },
+            Some(world) => unsafe {
+                sys::ogb_peer_config_world_identity(
+                    &self.raw,
+                    world.as_raw(),
+                    identity.as_mut_ptr(),
+                )
+            },
+        })?;
         Ok(identity)
     }
 

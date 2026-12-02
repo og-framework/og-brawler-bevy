@@ -32,6 +32,8 @@ typedef int32_t ogb_status;
 #define OGB_LOCAL_PLAYER_LIMIT 11
 #define OGB_NOT_CONNECTED 12
 #define OGB_NO_LOCAL_PLAYER 13
+#define OGB_HASH_MISMATCH 14
+#define OGB_NOT_WANTED 15
 
 #define OGB_ROLE_AUTHORITY 1u
 #define OGB_ROLE_CLIENT 2u
@@ -79,6 +81,13 @@ typedef int32_t ogb_status;
 #define OGB_REFUSAL_SESSION_FULL 5u
 #define OGB_REFUSAL_PRIMARY_STAYS 6u
 #define OGB_REFUSAL_SPAWN_FAILED 8u
+
+#define OGB_HEIGHTS_F32 1u
+#define OGB_HEIGHTS_U16 2u
+
+#define OGB_MAX_TERRAIN_CELLS 4096u
+#define OGB_MAX_GRID_K 16u
+#define OGB_MAX_BODIES_PER_SLOT 4u
 
 typedef struct ogb_peer ogb_peer;
 
@@ -140,6 +149,12 @@ typedef struct ogb_counters
 	uint32_t local_inputs_dropped;
 	uint32_t seats_free;
 	uint32_t reserved1;
+	uint32_t chunks_added;
+	uint32_t chunks_removed;
+	uint32_t chunks_loaded;
+	uint32_t chunks_late;
+	uint32_t slot_collisions;
+	uint32_t offers_refused;
 } ogb_counters;
 
 typedef struct ogb_brawler
@@ -199,17 +214,79 @@ typedef struct ogb_palette_data
 	uint32_t abi_version;
 } ogb_palette_data;
 
+typedef struct ogb_world_chunk
+{
+	int32_t  cx;
+	int32_t  cz;
+	int64_t  i0;
+	int64_t  j0;
+	uint32_t cols;
+	uint32_t rows;
+} ogb_world_chunk;
+
 typedef struct ogb_world_wanted
 {
-	uint32_t struct_size;
-	uint32_t abi_version;
+	uint32_t         struct_size;
+	uint32_t         abi_version;
+	ogb_world_chunk* chunks;
+	uint32_t         element_size;
+	uint32_t         capacity;
+	uint32_t         count;
+	uint32_t         reserved0;
 } ogb_world_wanted;
 
 typedef struct ogb_world_offer
 {
+	uint32_t        struct_size;
+	uint32_t        abi_version;
+	int32_t         cx;
+	int32_t         cz;
+	uint32_t        cells;
+	uint32_t        height_encoding;
+	float           spacing;
+	uint32_t        sample_count;
+	const float*    heights_f32;
+	const uint16_t* heights_u16;
+	double          u16_scale;
+	double          u16_offset;
+	const uint8_t*  holes;
+	uint64_t        content_hash;
+} ogb_world_offer;
+
+typedef struct ogb_world_manifest
+{
 	uint32_t struct_size;
 	uint32_t abi_version;
-} ogb_world_offer;
+	double   anchor[3];
+	double   lattice_origin_x;
+	double   lattice_origin_z;
+	double   u16_scale;
+	double   u16_offset;
+	float    spacing;
+	uint32_t cells_per_chunk;
+	float    min_height;
+	float    max_height;
+	uint32_t height_encoding;
+	uint32_t grid_k;
+	uint32_t bodies_per_slot;
+	float    kill_plane_margin;
+	uint32_t client_lead_ticks;
+	uint32_t input_delay_ticks;
+	uint32_t margin_ticks;
+	uint32_t reserved0;
+	uint8_t  provider_identity[32];
+} ogb_world_manifest;
+
+typedef struct ogb_world_released
+{
+	uint32_t         struct_size;
+	uint32_t         abi_version;
+	ogb_world_chunk* chunks;
+	uint32_t         element_size;
+	uint32_t         capacity;
+	uint32_t         count;
+	uint32_t         reserved0;
+} ogb_world_released;
 
 typedef struct ogb_local_player
 {
@@ -229,7 +306,8 @@ typedef struct ogb_local_player
 
 OGB_ABI_ASSERT(sizeof(ogb_peer_config) == 204u && OGB_ALIGNOF(ogb_peer_config) == 4u, "ogb_peer_config is 204 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_peer_info) == 32u && OGB_ALIGNOF(ogb_peer_info) == 4u, "ogb_peer_info is 32 bytes, aligned to 4");
-OGB_ABI_ASSERT(sizeof(ogb_counters) == 80u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 80 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(void*) == 8u, "og_brawler.h is a 64-bit ABI: ogb_world_wanted, ogb_world_offer and ogb_world_released hold pointers");
+OGB_ABI_ASSERT(sizeof(ogb_counters) == 104u && OGB_ALIGNOF(ogb_counters) == 8u, "ogb_counters is 104 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_brawler) == 8u && OGB_ALIGNOF(ogb_brawler) == 4u, "ogb_brawler is 8 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_pose) == 64u && OGB_ALIGNOF(ogb_pose) == 8u, "ogb_pose is 64 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_scripted_input) == 48u && OGB_ALIGNOF(ogb_scripted_input) == 4u,
@@ -239,8 +317,12 @@ OGB_ABI_ASSERT(sizeof(ogb_present) == 8u && OGB_ALIGNOF(ogb_present) == 4u, "ogb
 OGB_ABI_ASSERT(sizeof(ogb_humanoid_model_data) == 8u && OGB_ALIGNOF(ogb_humanoid_model_data) == 4u,
 	"ogb_humanoid_model_data is 8 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_palette_data) == 8u && OGB_ALIGNOF(ogb_palette_data) == 4u, "ogb_palette_data is 8 bytes, aligned to 4");
-OGB_ABI_ASSERT(sizeof(ogb_world_wanted) == 8u && OGB_ALIGNOF(ogb_world_wanted) == 4u, "ogb_world_wanted is 8 bytes, aligned to 4");
-OGB_ABI_ASSERT(sizeof(ogb_world_offer) == 8u && OGB_ALIGNOF(ogb_world_offer) == 4u, "ogb_world_offer is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_world_chunk) == 32u && OGB_ALIGNOF(ogb_world_chunk) == 8u, "ogb_world_chunk is 32 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_world_wanted) == 32u && OGB_ALIGNOF(ogb_world_wanted) == 8u, "ogb_world_wanted is 32 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_world_offer) == 80u && OGB_ALIGNOF(ogb_world_offer) == 8u, "ogb_world_offer is 80 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_world_manifest) == 144u && OGB_ALIGNOF(ogb_world_manifest) == 8u, "ogb_world_manifest is 144 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_world_released) == 32u && OGB_ALIGNOF(ogb_world_released) == 8u,
+	"ogb_world_released is 32 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_local_player) == 16u && OGB_ALIGNOF(ogb_local_player) == 4u, "ogb_local_player is 16 bytes, aligned to 4");
 
 uint32_t ogb_abi_version(void);
@@ -300,6 +382,18 @@ ogb_status ogb_peer_local_players(ogb_peer* peer, ogb_local_player out[8], uint3
 ogb_status ogb_peer_local_player_notice(ogb_peer* peer, char* out, uint32_t capacity, uint32_t* out_length);
 
 ogb_status ogb_local_coop_key_names(const char** out_add, const char** out_remove);
+
+ogb_status ogb_world_manifest_init(ogb_world_manifest* manifest);
+
+ogb_status ogb_world_identity(const ogb_world_manifest* manifest, uint8_t out_identity[32]);
+
+ogb_status ogb_peer_config_world_identity(const ogb_peer_config* config, const ogb_world_manifest* manifest, uint8_t out_identity[32]);
+
+ogb_status ogb_peer_create_world(const ogb_peer_config* config, const ogb_world_manifest* manifest, ogb_peer** out_peer);
+
+ogb_status ogb_peer_world_released(ogb_peer* peer, ogb_world_released* out_released);
+
+ogb_status ogb_world_chunk_hash(const ogb_world_offer* offer, uint64_t* out_hash);
 
 #ifdef __cplusplus
 }

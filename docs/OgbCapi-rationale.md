@@ -28,6 +28,9 @@ Later phases extend version 0; they do not break it:
   `reserved0`, so it is 80 bytes. `ogb_peer_counters` accepts both sizes. With `struct_size` 80 it fills every field. With
   56, the B1 gate's layout, it fills only those 56 bytes and writes 56 into `struct_size`. A `static_assert` pins the
   first appended field at byte 56 (`kCountersBeforeLocalPlayersBytes`). Any other size is `OGB_BAD_SIZE`.
+- **It grew again with task 11**: six terrain counters after `reserved1`, so it is 104 bytes, and 80 is accepted too
+  (`kCountersBeforeTerrainBytes`). Task 11 also filled the reserved `ogb_world_wanted` and `ogb_world_offer`, and added
+  the world manifest, its functions and `ogb_world_released`, all appended (`OgbWorld-rationale.md` §2).
 - **The handle is opaque** (`ogb_peer`), and every function returns an `ogb_status` (`int32_t`), except the three
   process-wide ones that cannot fail (`ogb_abi_version`, `ogb_backend_token`, `ogb_set_log_sink`).
 - The header is plain C (`stdint.h`, `extern "C"`), so it serves Rust today and any later caller (Godot GDExtension, C#).
@@ -49,6 +52,11 @@ Later phases extend version 0; they do not break it:
 | `OGB_LOCAL_PLAYER_LIMIT` | `ogb_peer_local_player_join` on a client whose four local players are all wanted (§11); nothing is sent, the limit notice is shown |
 | `OGB_NOT_CONNECTED` | a local-player request while the client's link is not connected, or when the link has no server connection to send it on (§11) |
 | `OGB_NO_LOCAL_PLAYER` | `ogb_peer_local_player_leave` when only player 0 is wanted (§11) |
+| `OGB_HASH_MISMATCH` | `ogb_peer_world_offer`: the offer's content hash is not the one the C side computes over its samples (`OgbWorld-rationale.md` §2) |
+| `OGB_NOT_WANTED` | `ogb_peer_world_offer`: the peer has no world, does not want that chunk, or holds an offer for it already |
+
+A peer created with a world also returns `OGB_NOT_READY` from `ogb_peer_start_session` until its start set of chunks is
+offered (`OgbWorld-rationale.md` §4).
 
 ## 3. The functions
 
@@ -73,6 +81,7 @@ Later phases extend version 0; they do not break it:
 | `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of local player `local_index`'s brawler, posted to its mailbox for the next steps: index 0 is the client's own brawler; an index of 1 to 3 posts to its brawler while it is `OGB_LOCAL_PLAYER_LIVE`, and is otherwise dropped, counted in `local_inputs_dropped` and answered `OGB_OK` | `OGB_INVALID_ARGUMENT` (index 4 or more, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` (index 0 before the own sim id is known) |
 | `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `OGB_NOT_IMPLEMENTED` |
 | the six local-player functions | §11 | §11 |
+| the world functions (`ogb_peer_create_world`, `ogb_peer_world_wanted`, `ogb_peer_world_offer`, `ogb_peer_world_released`, and the process-wide `ogb_world_manifest_init`, `ogb_world_identity`, `ogb_peer_config_world_identity`, `ogb_world_chunk_hash`) | `OgbWorld-rationale.md` §2 | `OgbWorld-rationale.md` §2 |
 
 Every peer function checks, in this order: the handle (`OGB_INVALID_ARGUMENT` for null), the thread (`OGB_WRONG_THREAD`, G-03),
 its pointers, a struct prefix or an element size (`OGB_BAD_SIZE`, `OGB_BAD_VERSION`), its values, the role (`OGB_WRONG_ROLE`), the
@@ -149,9 +158,12 @@ client given a different eighth spawn point was admitted. Both cases pass on the
 
 ## 6. The brawler session
 
-`BrawlerBevyTraits` (`cpp/capi/BrawlerBevyTraits.h`) derives from og-brawler's `BrawlerStdTraits<StdJoltEngineTraits<…>>`
+`BrawlerBevyTraits` (`cpp/capi/BrawlerBevyTraits.h`) derives from og-brawler's `BrawlerStdTraits<ogbCapi::EngineTraits>`
 for its aliases and `worldConfig`, and names:
-- `Game = BrawlerStdGame<StdJoltEngineTraits<ogsimhoststd::Engine, &ogsimhoststd::logLine>>` (task 4b);
+- `Game = BrawlerStdGame<ogbCapi::EngineTraits>` (task 4b);
+- `ogbCapi::EngineTraits`: og-simulation-jolt's `StdJoltEngineTraits<ogsimhoststd::Engine, &ogsimhoststd::logLine>` with
+  its `WorldHost` replaced by `StreamingWorldHost`, a `JoltTickWorldHost` that reaches the streaming doors (task 11;
+  `OgbWorld-rationale.md` §7). Without a world its streamed slots are 0 and it behaves as the base;
 - `NetConfig`: 60 Hz, `kSimNetWireTokenFragment = ogsimnet::kWireTokenFragment`, and a `static_assert` that 60 equals
   og-simulation's `TimeConfig{}.tickFrequency`.
 
@@ -202,13 +214,15 @@ design (D4).
 Declared now so later phases extend version 0 rather than break it. Each checks in §3's order (handle, thread, pointers,
 prefix or element size, values, role), then returns `OGB_NOT_IMPLEMENTED`:
 - with the `struct_size` + `abi_version` prefix (design §14): `ogb_peer_present(peer, ogb_present*)`,
-  `ogb_humanoid_model(ogb_humanoid_model_data*)`, `ogb_palette(ogb_palette_data*)`,
-  `ogb_peer_world_wanted(peer, ogb_world_wanted*)`, `ogb_peer_world_offer(peer, const ogb_world_offer*)`, and
-  `ogb_peer_set_controls`' `ogb_controls`.
+  `ogb_humanoid_model(ogb_humanoid_model_data*)`, `ogb_palette(ogb_palette_data*)`, and `ogb_peer_set_controls`'
+  `ogb_controls`.
 
-Task 4 also reserved the six local-player functions; task 54 implemented them (§11).
+Task 4 also reserved the six local-player functions; task 54 implemented them (§11). It reserved
+`ogb_peer_world_wanted(peer, ogb_world_wanted*)` and `ogb_peer_world_offer(peer, const ogb_world_offer*)` too; task 11
+appended their fields and implemented them, and their 8-byte prefix size still returns `OGB_NOT_IMPLEMENTED`
+(`OgbWorld-rationale.md` §2).
 
-The reserved structs hold only their prefix today; their fields are the later tasks' to append.
+The reserved structs still reserved hold only their prefix; their fields are the later tasks' to append.
 
 ## 9. The compile-time checks
 
@@ -224,7 +238,9 @@ After the Jolt includes, it also refuses Jolt's `JPH_USE_AVX`, `JPH_USE_AVX2`, `
 asserts the spawn-point capacity against og-brawler's `brawlerRingout::kMaxSpawnPoints`, the identity's 32 bytes against
 og-net's `buildIdentity`, and the disconnect-reason mapping against og-net's `DisconnectReason`. `ogb_peer`'s member order
 (the log context, then the backend, then the host) is a `static_assert`, because the host's threads log into the context and
-its endpoint calls the backend until it is destroyed.
+its endpoint calls the backend until it is destroyed. A second one keeps the peer's `StreamedChanges` before the host,
+whose world host drains it (`OgbWorld-rationale.md` §7). The header asserts a 64-bit target, and `OgbCapi.cpp` pins the
+counters' terrain fields at byte 80 and the reserved world structs' first appended field at byte 8.
 
 **Exceptions:** the library compiles with `/GR- /EHs-c- /wd4577` and `_HAS_EXCEPTIONS=0`, the combination the og
 repositories' header-check targets use. So no C++ exception can cross the C boundary (design D2). Without
@@ -251,6 +267,11 @@ cases: the version, the token and its truncation) and the files in `cpp/capi/tes
   different spawn point or kill plane refused; two clients, the second started after the first is registered, each
   brawler's x and z at its spawn point on all three peers within 1e-3 m (measured: 0 m in 22 runs). Task 54's co-op
 cases are in §11.
+
+Task 11 added `OgbWorldTest.cpp`, `OgbWorldSessionTest.cpp` and `OgbWorldSeamTest.cpp` (`OgbWorld-rationale.md` §10), and
+changed three cases here: the reserved-name case calls the world list functions with their full and their 8-byte prefix
+sizes, the wrong-thread case makes 21 calls (with `ogb_peer_world_released`), and the every-status case also produces
+`OGB_HASH_MISMATCH` and `OGB_NOT_WANTED` with a world peer of its own. A case takes the counters' 80-byte size.
 
 The Rust tests in `og-brawler-sys` check the version and the token through the Rust link (`OgbCrates-rationale.md` §3), and
 the safe crate `og-brawler`'s tests drive this ABI from Rust (`OgbCrates-rationale.md` §8).

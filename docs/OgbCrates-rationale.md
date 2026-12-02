@@ -3,7 +3,8 @@
 
 For `crates/og-brawler-sys`, `crates/og-brawler`, `tools/gen_bindings.ps1` and `apps/standin`. The prohibitions are in
 `OgbCrates-guards.md`. `crates/og-terrain` (MPL-2.0, task 7) holds the terrain-provider contract and its three stand-in
-providers, with no dependency; its own document is `docs/TerrainProviderContract.md`. `crates/bevy_og_brawler` and the
+providers, with no dependency; its own document is `docs/TerrainProviderContract.md`. og-brawler depends on it since
+task 11 (§10); the licence direction allows it (BUSL code may use MPL code; og-terrain uses no BUSL code). `crates/bevy_og_brawler` and the
 headless stand-in (task 6) have their own documents, `BevyOgBrawler-rationale.md` and `Standin-rationale.md`.
 
 <!-- lint-external-ref: libclang.dll -- Visual Studio's libclang, not a file of this tree -->
@@ -304,3 +305,37 @@ checks is its own peer's (rework 1; before, the other tests ran in parallel and 
 Without arguments it prints the ABI version and the backend token; `cargo build -p standin`, a host game's path,
 compiles and links the whole C++ set into an executable. In the debug profile that link uses the release CRT
 (`OgbBuild-rationale.md` §4). Since task 6 it is the headless stand-in: `Standin-rationale.md`.
+
+## 10. Streamed terrain (task 11)
+
+og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-rationale.md` §2) over og-terrain's types:
+
+| Rust | C |
+|---|---|
+| `WorldConfig::from_manifest(&WorldManifest)` | `ogb_world_manifest_init`, then the manifest's anchor, lattice, bounds, encoding and slot scheme, and `WorldManifest::identity` as the provider identity; refused at once if the library refuses the manifest |
+| `WorldConfig::kill_plane_margin`, `client_lead_ticks`, `input_delay_ticks`, `margin_ticks` | the manifest's fields of those names |
+| `WorldConfig::identity` | `ogb_world_identity` |
+| `PeerConfig::world(Some(world))` | `Peer::create` calls `ogb_peer_create_world`; `PeerConfig::identity` calls `ogb_peer_config_world_identity` |
+| `PeerConfig::spawn_points_on(provider, points, clearance)` | the spawn points at (x, z), each `clearance` above `TerrainProvider::height_at`; `Error::InvalidArgument` where the provider has no height |
+| `Peer::world_wanted_into`, `Peer::world_released_into` | `ogb_peer_world_wanted`, `ogb_peer_world_released`, read with the list helper; each entry a `WorldChunk { coord, rect }` |
+| `Peer::offer_chunk(&Chunk)` | `ogb_peer_world_offer`, the chunk's samples, holes and `Chunk::content_hash` passed by pointer for the call only |
+| `chunk_hash(&Chunk)` | `ogb_world_chunk_hash` |
+| `Error::HashMismatch`, `Error::NotWanted` | `OGB_HASH_MISMATCH`, `OGB_NOT_WANTED` |
+| `Counters`' six terrain fields | `ogb_counters`' |
+
+- **Holes cross as bytes:** og-terrain keeps one `bool` per sample, and a Rust `bool` is one byte holding 0 or 1, which is
+  the ABI's hole byte; `assert_eq_size!(bool, u8)` pins the size.
+- **No mismatch from the safe API:** `offer_chunk` computes the hash from the chunk it passes, so only a provider bug
+  inside og-terrain or a raw caller can send a wrong one. The C tests produce `OGB_HASH_MISMATCH` directly.
+- **The chunk is validated before the FFI call.** `og_terrain::Chunk`'s fields are public, so a host's provider can hand
+  over a chunk whose hole mask or samples miscount, and the C side reads `sample_count` bytes of holes and samples through
+  the pointers. `offer_chunk` and `chunk_hash` call `Chunk::validate` first (N ≥ 1, (N+1)² samples, holes empty or
+  (N+1)²) and refuse a failure as `Error::InvalidArgument` without calling the C side. Found by task 11's review (F4).
+- **Tests** (`crates/og-brawler/tests/world.rs`): the world identity follows the terrain seed and the kill-plane margin and
+  not the lead; the C side's hash equals og-terrain's for an F32 chunk of `SeededTerrain`, the same chunk with an all-clear
+  and a one-hole mask, and a U16 chunk and its f32 conversion; spawn points stand their clearance above `FlatTerrain`, and a
+  provider without heights is refused; a world peer wants its targets' chunks, refuses a far one and a second offer with
+  `NotWanted`, returns `NotReady` until every one is offered, then starts with that many chunks added and none late; a
+  chunk with a one-element hole mask, and one with four samples, are refused as `InvalidArgument` by both `offer_chunk`
+  and `chunk_hash`, with no offer refused on the C side.
+  `tests/api.rs`' unknown-status probe moved from 14 to 16, since 14 and 15 are named now.

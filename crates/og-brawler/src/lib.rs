@@ -6,6 +6,7 @@ mod error;
 mod log_sink;
 mod peer;
 mod types;
+mod world;
 
 use core::ffi::{CStr, c_char};
 
@@ -17,6 +18,7 @@ pub use types::{
     Brawler, Counters, DisconnectReason, LinkState, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp,
     LocalPlayerRefusal, LocalPlayerState, PeerInfo, Phase, Pose, Role, ScriptedInput,
 };
+pub use world::{WorldChunk, WorldConfig, chunk_hash};
 
 pub(crate) fn ready() -> Result<()> {
     og_brawler_sys::check_abi_version().map_err(|linked| Error::AbiMismatch { linked })?;

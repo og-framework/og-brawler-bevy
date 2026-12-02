@@ -43,7 +43,7 @@ add_subdirectory("${OGB_DIR_og_net}" og_net EXCLUDE_FROM_ALL)
 add_subdirectory("${OGB_DIR_og_sim_session}" og_sim_session_repo EXCLUDE_FROM_ALL)
 add_subdirectory("${OGB_DIR_og_brawler}/OGBrawler" og_brawler EXCLUDE_FROM_ALL)
 
-add_library(og_brawler_capi STATIC capi/OgbCapi.cpp capi/BrawlerBevyTraits.h "${OGB_REPO_ROOT}/include/og_brawler.h")
+add_library(og_brawler_capi STATIC capi/OgbCapi.cpp capi/BrawlerBevyTraits.h capi/OgbWorldStream.h "${OGB_REPO_ROOT}/include/og_brawler.h")
 target_include_directories(og_brawler_capi PUBLIC "${OGB_REPO_ROOT}/include")
 target_link_libraries(og_brawler_capi PUBLIC
     og_brawler og_sim_host_std og_sim_host og_sim_session og_sim_net og_net og_simulation_jolt og_jolt_physics og_tickdriver

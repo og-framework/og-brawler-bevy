@@ -2,11 +2,13 @@
 // docs/BevyOgBrawler-rationale.md · docs/BevyOgBrawler-guards.md
 
 mod camera_lend;
+mod terrain;
 
 pub use camera_lend::{
     CameraLendPlugin, CameraLendState, HostCameraLend, LentCameraPose, LentPose, SessionEntered,
     SessionLeft, camera_free, camera_lent,
 };
+pub use terrain::BrawlerTerrain;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -281,7 +283,12 @@ impl Plugin for OgBrawlerPlugin {
             .configure_sets(PreUpdate, OgBrawlerSystems::Frame)
             .configure_sets(Update, OgBrawlerSystems::Present)
             .configure_sets(Last, OgBrawlerSystems::Stop)
-            .add_systems(PreUpdate, drive_peer.in_set(OgBrawlerSystems::Frame))
+            .add_systems(
+                PreUpdate,
+                (stream_terrain, drive_peer)
+                    .chain()
+                    .in_set(OgBrawlerSystems::Frame),
+            )
             .add_systems(Update, present_brawlers.in_set(OgBrawlerSystems::Present))
             .add_systems(Last, stop_on_exit.in_set(OgBrawlerSystems::Stop));
         camera_lend::install(app);
@@ -292,6 +299,22 @@ fn open_peer(config: &PeerConfig) -> og_brawler::Result<Peer> {
     let mut peer = Peer::create(config)?;
     peer.open()?;
     Ok(peer)
+}
+
+fn stream_terrain(
+    peer: Option<NonSendMut<BrawlerPeer>>,
+    terrain: Option<NonSendMut<BrawlerTerrain>>,
+    mut status: ResMut<PeerStatus>,
+) {
+    let (Some(mut peer), Some(mut terrain)) = (peer, terrain) else {
+        return;
+    };
+    if !matches!(status.phase, Phase::Opened | Phase::Started) {
+        return;
+    }
+    if let Err(error) = terrain::stream(&mut peer.peer, &mut terrain) {
+        status.fail(error, "stream_terrain");
+    }
 }
 
 fn drive_peer(

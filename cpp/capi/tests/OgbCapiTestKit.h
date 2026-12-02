@@ -4,11 +4,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "og_brawler.h"
@@ -159,6 +163,111 @@ bool waitUntil(PredicateF&& predicate, double seconds)
 
 constexpr double kFrameSeconds = 0.01;
 
+inline ogb_world_manifest terrainManifest(std::uint32_t cells = 32u, float minHeight = -1.f, float maxHeight = 4.f)
+{
+	ogb_world_manifest manifest;
+	ogb_world_manifest_init(&manifest);
+	manifest.cells_per_chunk = cells;
+	manifest.min_height = minHeight;
+	manifest.max_height = maxHeight;
+	return manifest;
+}
+
+inline double triangleWave(double x)
+{
+	const double fraction = x - std::floor(x);
+	return 2.0 * std::fabs(fraction - 0.5);
+}
+
+inline float latticeHeight(std::int64_t i, std::int64_t j, std::uint32_t seed)
+{
+	const double u = (static_cast<double>(i) + 13.0 * static_cast<double>(seed)) / 48.0;
+	const double v = (static_cast<double>(j) + 7.0 * static_cast<double>(seed)) / 40.0;
+	return static_cast<float>(1.5 * triangleWave(u) + 1.0 * triangleWave(v));
+}
+
+class TerrainHost
+{
+public:
+	TerrainHost(const ogb_world_manifest& manifest, std::uint32_t seed) : m_manifest(manifest), m_seed(seed) {}
+
+	ogb_world_offer offerOf(std::int32_t cx, std::int32_t cz, std::vector<float>& heights) const
+	{
+		const std::uint32_t side = m_manifest.cells_per_chunk + 1u;
+		heights.assign(static_cast<std::size_t>(side) * side, 0.f);
+		const std::int64_t i0 = static_cast<std::int64_t>(cx) * m_manifest.cells_per_chunk;
+		const std::int64_t j0 = static_cast<std::int64_t>(cz) * m_manifest.cells_per_chunk;
+		for (std::uint32_t row = 0u; row < side; ++row)
+		{
+			for (std::uint32_t column = 0u; column < side; ++column)
+				heights[static_cast<std::size_t>(row) * side + column] = latticeHeight(i0 + column, j0 + row, m_seed);
+		}
+		ogb_world_offer offer{};
+		offer.struct_size = sizeof(ogb_world_offer);
+		offer.abi_version = OGB_ABI_VERSION;
+		offer.cx = cx;
+		offer.cz = cz;
+		offer.cells = m_manifest.cells_per_chunk;
+		offer.height_encoding = OGB_HEIGHTS_F32;
+		offer.spacing = m_manifest.spacing;
+		offer.sample_count = side * side;
+		offer.heights_f32 = heights.data();
+		ogb_world_chunk_hash(&offer, &offer.content_hash);
+		return offer;
+	}
+
+	void serve(ogb_peer* peer)
+	{
+		std::vector<ogb_world_chunk> chunks(64u);
+		ogb_world_wanted wanted{};
+		wanted.struct_size = sizeof(ogb_world_wanted);
+		wanted.abi_version = OGB_ABI_VERSION;
+		wanted.chunks = chunks.data();
+		wanted.element_size = sizeof(ogb_world_chunk);
+		wanted.capacity = static_cast<std::uint32_t>(chunks.size());
+		if (ogb_peer_world_wanted(peer, &wanted) != OGB_OK)
+			return;
+		std::vector<float> heights;
+		for (std::uint32_t index = 0u; index < wanted.count && index < wanted.capacity; ++index)
+		{
+			const ogb_world_offer offer = offerOf(chunks[index].cx, chunks[index].cz, heights);
+			const ogb_status status = ogb_peer_world_offer(peer, &offer);
+			const std::lock_guard<std::mutex> lock(m_mutex);
+			++m_statuses[status];
+		}
+	}
+
+	std::uint32_t offered(ogb_status status) const
+	{
+		const std::lock_guard<std::mutex> lock(m_mutex);
+		const auto found = m_statuses.find(status);
+		return found == m_statuses.end() ? 0u : found->second;
+	}
+
+	float heightAt(double x, double z) const
+	{
+		const double s = m_manifest.spacing;
+		const double gx = (x - m_manifest.lattice_origin_x) / s;
+		const double gz = (z - m_manifest.lattice_origin_z) / s;
+		const std::int64_t i = static_cast<std::int64_t>(std::floor(gx));
+		const std::int64_t j = static_cast<std::int64_t>(std::floor(gz));
+		const double fx = gx - static_cast<double>(i);
+		const double fz = gz - static_cast<double>(j);
+		const double h00 = latticeHeight(i, j, m_seed);
+		const double h10 = latticeHeight(i + 1, j, m_seed);
+		const double h01 = latticeHeight(i, j + 1, m_seed);
+		const double h11 = latticeHeight(i + 1, j + 1, m_seed);
+		const double h = fz >= fx ? h00 + fz * (h01 - h00) + fx * (h11 - h01) : h00 + fz * (h11 - h10) + fx * (h10 - h00);
+		return static_cast<float>(h);
+	}
+
+private:
+	ogb_world_manifest                m_manifest;
+	std::uint32_t                     m_seed;
+	mutable std::mutex                m_mutex;
+	std::map<ogb_status, std::uint32_t> m_statuses;
+};
+
 class PeerThread
 {
 public:
@@ -166,6 +275,35 @@ public:
 
 	PeerThread(ogb_peer_config config, FrameHook onFrame = {})
 		: m_config(config)
+		, m_onFrame(std::move(onFrame))
+		, m_thread([this] { run(); })
+	{
+	}
+
+	PeerThread(ogb_peer_config config, const ogb_world_manifest& manifest, TerrainHost& terrain, FrameHook onFrame = {})
+		: m_config(config)
+		, m_manifest(manifest)
+		, m_terrain(&terrain)
+		, m_onFrame(std::move(onFrame))
+		, m_thread([this] { run(); })
+	{
+	}
+
+	PeerThread(ogb_peer_config config, const ogb_world_manifest& manifest, TerrainHost& terrain, double pacedFrameSeconds)
+		: m_config(config)
+		, m_manifest(manifest)
+		, m_terrain(&terrain)
+		, m_pacedFrameSeconds(pacedFrameSeconds)
+		, m_thread([this] { run(); })
+	{
+	}
+
+	PeerThread(ogb_peer_config config, const ogb_world_manifest& manifest, TerrainHost& terrain, double pacedFrameSeconds,
+		FrameHook onFrame)
+		: m_config(config)
+		, m_manifest(manifest)
+		, m_terrain(&terrain)
+		, m_pacedFrameSeconds(pacedFrameSeconds)
 		, m_onFrame(std::move(onFrame))
 		, m_thread([this] { run(); })
 	{
@@ -224,7 +362,8 @@ private:
 	void run()
 	{
 		ogb_peer* peer = nullptr;
-		m_createStatus.store(ogb_peer_create(&m_config, &peer));
+		m_createStatus.store(m_manifest.has_value() ? ogb_peer_create_world(&m_config, &*m_manifest, &peer)
+		                                            : ogb_peer_create(&m_config, &peer));
 		if (peer == nullptr)
 		{
 			m_done.store(true);
@@ -236,13 +375,24 @@ private:
 		double last = nowSeconds();
 		while (m_openStatus.load() == OGB_OK && !m_stop.load())
 		{
+			if (m_terrain != nullptr)
+				m_terrain->serve(peer);
 			if (!m_started.load())
 			{
 				const ogb_status start = ogb_peer_start_session(peer);
 				m_lastStartStatus.store(start);
 				m_started.store(start == OGB_OK);
 			}
-			std::this_thread::sleep_for(std::chrono::duration<double>(kFrameSeconds));
+			if (m_pacedFrameSeconds > 0.0)
+			{
+				const double deadline = last + m_pacedFrameSeconds;
+				while (nowSeconds() < deadline)
+					std::this_thread::yield();
+			}
+			else
+			{
+				std::this_thread::sleep_for(std::chrono::duration<double>(kFrameSeconds));
+			}
 			const double now = nowSeconds();
 			const ogb_status frame = ogb_peer_frame(peer, now - last);
 			last = now;
@@ -280,6 +430,9 @@ private:
 	}
 
 	ogb_peer_config            m_config;
+	std::optional<ogb_world_manifest> m_manifest;
+	TerrainHost*               m_terrain = nullptr;
+	double                     m_pacedFrameSeconds = 0.0;
 	FrameHook                  m_onFrame;
 	std::atomic<bool>          m_stop{ false };
 	std::atomic<bool>          m_opened{ false };

@@ -3,7 +3,8 @@
 
 For `tools/scenario/` (og-brawler-bevy task 6; the `coop` scenario, task 55): `scenario.py` (the timeline and the
 scripts), `run.py` (runs one scenario as processes), `check.py` (checks a run's logs) and `test_check.py` (its
-self-test); for `coop`, `coop.py`, `coop_check.py` and `test_coop_check.py` (§7). It is og-sim-session's
+self-test); for `coop`, `coop.py`, `coop_check.py` and `test_coop_check.py` (§7); for `terrain_walk`, `terrain_walk.py`,
+`terrain_check.py` and `test_terrain_check.py` (§8). It is og-sim-session's
 headless scenario (`extern/og-sim-session/og-sim-session/tests/HeadlessScenario.h`, rationale
 `HeadlessScenario-rationale.md` there) with the brawler instead of the test game, and one process per peer over UDP on
 127.0.0.1 instead of one thread per peer. Python 3 standard library only; the scripts write no bytecode.
@@ -25,6 +26,9 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 <!-- lint-external-ref: test_the_phase_figures_count_a_known_log -- a Python test method in tools/scenario/test_coop_check.py; the lint does not index .py files -->
 <!-- lint-external-ref: test_the_coop_scripts_are_the_timeline -- a Python test method in tools/scenario/test_coop_check.py; the lint does not index .py files -->
 <!-- lint-external-ref: t55_maxlocal1 -- a run's tag: run.py's output folder runs/t55_maxlocal1, which git ignores and the lint does not index -->
+<!-- lint-external-ref: terrain_walk -- the scenario name run.py and check.py take, and the module tools/scenario/terrain_walk.py; the lint does not index .py files -->
+<!-- lint-external-ref: t11_run1 -- a run's tag: run.py's output folder runs/t11_run1, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t11_run3 -- a run's tag: run.py's output folder runs/t11_run3, which git ignores and the lint does not index -->
 
 ## 1. The timeline
 
@@ -239,3 +243,67 @@ launcher and `check.py`'s log reader and generic checks.
 
 `test_the_phase_figures_count_a_known_log` is the known figure: four Gate windows (ticks 110, 230, 350, 470) and four
 Divergence windows (118, 238, 358, 478); co-op takes 230 and 350 (and 238, 358), solo takes 110 (and 118).
+
+## 8. The `terrain_walk` scenario (task 11)
+
+```
+python tools/scenario/run.py terrain_walk --tag <T> [--bad-terrain-seed] [--provider-delay <S>] [--allow-busy] [--exe <standin.exe>]
+python tools/scenario/check.py terrain_walk runs/<T>
+python tools/scenario/test_terrain_check.py
+```
+
+- **Peers:** the server and one headless client, both with `--terrain-seed 7 --spawn-centre 55,58 --spawn-clearance 3.06`,
+  so the client's brawler spawns at (58, 58) 2 m above its rest height of 1.06 m and drops. `--bad-terrain-seed` gives the
+  client seed 8.
+- **The script** (`terrain_walk.py`): stand 300 ticks; walk +x 600 ticks across x = 64; walk +z 600 ticks across z = 64;
+  walk diagonally (−0.7071, −0.7071) 900 ticks through the corner (64, 64); walk +x 5400 ticks across x = 64 and x = 128;
+  stand 300 ticks; quit at 8100. The server quits 120 ticks later. The walk speed is 1 m/s; og-brawler's input has no dash
+  (`OgbWorld-rationale.md` §11), so no leg dashes.
+- **`--allow-busy`** runs the scenario while a game or an editor runs (a headless run is allowed then); `run.json` records
+  the busy list either way.
+
+**The checks** (`terrain_check.py`; one row per check, every clause seen failing in `test_terrain_check.py`, 32 poisons;
+its synthetic run walks a stretch with slope 0.3, so the rest height's slope term is pinned):
+
+| Check | Passes when |
+|---|---|
+| `exit-codes` | both processes exit 0 |
+| `no-og-check-failed` | no `OG_CHECK failed` in a log or an output |
+| `guard` | both peers log the same `[StaticStream.Guard]` line, and its G equals the guard formula over the line's own inputs (vMax · tickSeconds · (window + lead + margin + 2 · (lead + inputDelay)) + bodyRadius) within 2 mm |
+| `horizon` | the client logged `[Terrain.Horizon]` windows, and in none is the measured lead or input delay above the configured one |
+| `chunk-hashes` | at least one coordinate is added on both peers, and every coordinate added on both has one hash |
+| `streamed` | each peer adds a chunk after its start set (tick above 0) |
+| `rule-r-inserts` | no `[Terrain.Chunk] op=add` after the start has a counted body within G (the formula's) of the chunk |
+| `late`, `slot-collisions` | no `[Terrain.Late]`, no `[Terrain.SlotCollision]` on either peer |
+| `client-settles` | the client's own brawler is within 1 m of its spawn (the server's first sample) within 600 trace samples; the samples before are its pre-correction placeholder and are not checked below |
+| `no-fall-through:<role>` | every sample has a surface under it, the root (the capsule centre) is never below the surface − 1 cm, and the capsule's bottom (centre − 0.96 m) is never below it either |
+| `drop` | the server's first samples start at least 1.5 m above the rest height and land (30 samples in a row within 2 cm of it) within 180 ticks |
+| `grounded-height:<role>` | from 60 samples after the landing, the height above the surface stays within 1 cm of the rest height, 1.06 m + 0.42 · (√(1 + slope²) − 1) for the triangle's slope |
+| `crossings` | the server's samples of the brawler change chunk at least 3 times, with at least one corner: both coordinates in one sample, or an x and a z change within 60 ticks |
+
+**Measured** (three runs, `t11_run1`–`t11_run3`): 16 of 16 checks each; 22 coordinates on both peers, equal hashes;
+14 chunks streamed after the start set on each peer; 5 or 6 chunk changes and 1 corner; the drop 1.995–1.997 m, landing in
+39–40 ticks; no capsule bottom closer than 6.48 cm to the surface; grounded error at most 2.8 mm; the lead 4 ticks (5 in one
+window of run 3), the input delay 6.
+
+**Seen failing** (scratch builds; the task's notes give the runs):
+- A client with terrain seed 8 is refused at the handshake (`reject=BuildMismatch`, exit 6).
+- With og-net's build identity left empty (the identity check bypassed), the same client is admitted and `chunk-hashes`
+  fails on all 22 shared coordinates. Its own trace, judged against its seed's surface, also fails `no-fall-through`.
+  Leaving out only the world identity is not enough: the spawn points stand at `height_at` + clearance, so they differ
+  with the seed, and the config identity alone still refused the client.
+- **The guard distance G (the AC's control): only G differs, and the provider is late.** With `--provider-delay 97`,
+  every peer holds the chunks it requests after its start 97 s, so chunk (2, 0), wanted about 2 s after the start, arrives
+  while the brawler's long +x leg is between 100.6 m and 128 m, within G = 27.36 m of it. R_load (118.66 m) is unchanged in
+  both builds:
+  - the real policy logs `[Terrain.Late]` for (2, 0) and (2, 1) on both peers when the brawler comes within G (nearest
+    27.35 m), holds them out, and inserts them later at 27.5 m; `rule-r-inserts` passes, while `late`, both
+    `no-fall-through` and both `grounded-height` fail, since the brawler walks onto the missing ground and falls;
+  - a scratch build with G = 1 mm (R_load, R_evict and the target radius kept) inserts them with the brawler 13.7–15.4 m
+    away on both peers: `rule-r-inserts` fails (with `guard`), and nothing is late.
+  A delay of a few seconds is not enough here: R_load − G is 91 m of walking at 1 m/s.
+- A policy with G = 1 mm and the real R_load is caught by `guard` alone when the provider is prompt: R_load = G + the
+  chunk's diagonal loads every chunk about 90 m ahead, so G never decides an insert.
+- **Missing terrain is caught** (not a G control): G = 1 mm with no lookahead (R_load = G + 1 mm) streams nothing after
+  the start set; the brawler walks off the targets' chunks at tick 6776 and falls 46 m, and `guard`, `streamed`, `late`,
+  both `no-fall-through` and both `grounded-height` fail.

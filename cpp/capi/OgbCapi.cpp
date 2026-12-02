@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "BrawlerBevyTraits.h"
+#include "OgbWorldStream.h"
 #include "glm/gtc/matrix_transform.hpp"
 #include "OGBrawler/BrawlerJoinScreen.h"
 #include "OGBrawler/CollisionCategoryConstants.h"
@@ -51,6 +52,7 @@
 #include "OGSimSession/SessionTypes.h"
 #include "OGSimulation/SimulationFrame.h"
 #include "OGSimulation/StaticGeometry.h"
+#include "OGSimulation/StaticStreamPolicy.h"
 #include "OGSimulationJolt/JoltDeterminismFingerprint.h"
 #include "OGSimulationJolt/JoltRuntime.h"
 
@@ -275,7 +277,7 @@ private:
 	std::vector<uint8_t> m_bytes;
 };
 
-std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentityOf(const ogb_peer_config& config)
+std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentityOf(const ogb_peer_config& config, const ogb_world_manifest* manifest)
 {
 	IdentityBytes bytes;
 	bytes.u32(kIdentityMagic);
@@ -297,6 +299,12 @@ std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentityOf(const ogb_peer_con
 	// ⛔G-02  docs/OgbCapi-guards.md
 	bytes.u8(config.has_kill_plane != 0u ? 1u : 0u);
 	bytes.f32(config.has_kill_plane != 0u ? config.kill_plane_height : 0.f);
+	if (manifest != nullptr)
+	{
+		const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> world = ogbWorld::worldIdentity(*manifest);
+		bytes.u32(ogbWorld::kIdentityMagic);
+		bytes.raw(world.data(), world.size());
+	}
 	return bytes.identity();
 }
 
@@ -309,10 +317,141 @@ constexpr uint32_t kCountersBeforeLocalPlayersBytes = 56u;
 static_assert(offsetof(ogb_counters, local_player_requests) == kCountersBeforeLocalPlayersBytes,
 	"ogb_peer_counters accepts the 56-byte ogb_counters of the B1 gate, which ends before the local-player counters, and fills "
 	"its fields only");
+constexpr uint32_t kCountersBeforeTerrainBytes = 80u;
+static_assert(offsetof(ogb_counters, chunks_added) == kCountersBeforeTerrainBytes,
+	"ogb_peer_counters accepts the 80-byte ogb_counters of the B1b gate, which ends before the terrain counters, and fills its "
+	"fields only");
+constexpr uint32_t kReservedWorldListBytes = 8u;
+static_assert(offsetof(ogb_world_wanted, chunks) == kReservedWorldListBytes && offsetof(ogb_world_offer, cx) == kReservedWorldListBytes,
+	"ogb_world_wanted and ogb_world_offer were version 0's 8-byte reserved prefixes; a caller that passes that size still gets "
+	"OGB_NOT_IMPLEMENTED");
+constexpr uint32_t kMaxPolicyTicks = 600u;
+constexpr uint64_t kHorizonEveryFrames = 500u;
+constexpr float kSeamHeightMetres = 1024.f;
 
 bool inRange(uint32_t value, uint32_t low, uint32_t high)
 {
 	return value >= low && value <= high;
+}
+
+bool finiteDouble(double value)
+{
+	return std::isfinite(value);
+}
+
+ogb_status validateManifest(const ogb_world_manifest* manifest)
+{
+	if (manifest == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (manifest->struct_size != sizeof(ogb_world_manifest))
+		return OGB_BAD_SIZE;
+	if (manifest->abi_version != OGB_ABI_VERSION)
+		return OGB_BAD_VERSION;
+	for (const double value : manifest->anchor)
+	{
+		if (value != 0.0)
+			return OGB_INVALID_ARGUMENT;
+	}
+	if (!finiteDouble(manifest->lattice_origin_x) || !finiteDouble(manifest->lattice_origin_z))
+		return OGB_INVALID_ARGUMENT;
+	if (!std::isfinite(manifest->spacing) || !(manifest->spacing > 0.f) || !inRange(manifest->cells_per_chunk, 1u, OGB_MAX_TERRAIN_CELLS))
+		return OGB_INVALID_ARGUMENT;
+	if (!std::isfinite(manifest->min_height) || !std::isfinite(manifest->max_height) || manifest->min_height > manifest->max_height)
+		return OGB_INVALID_ARGUMENT;
+	if (manifest->height_encoding == OGB_HEIGHTS_F32)
+	{
+		if (manifest->u16_scale != 0.0 || manifest->u16_offset != 0.0)
+			return OGB_INVALID_ARGUMENT;
+	}
+	else if (manifest->height_encoding == OGB_HEIGHTS_U16)
+	{
+		if (!finiteDouble(manifest->u16_scale) || !(manifest->u16_scale > 0.0) || !finiteDouble(manifest->u16_offset))
+			return OGB_INVALID_ARGUMENT;
+	}
+	else
+	{
+		return OGB_INVALID_ARGUMENT;
+	}
+	if (!inRange(manifest->grid_k, 1u, OGB_MAX_GRID_K) || !inRange(manifest->bodies_per_slot, 1u, OGB_MAX_BODIES_PER_SLOT))
+		return OGB_INVALID_ARGUMENT;
+	if (!std::isfinite(manifest->kill_plane_margin) || manifest->kill_plane_margin < 0.f)
+		return OGB_INVALID_ARGUMENT;
+	if (manifest->client_lead_ticks > kMaxPolicyTicks || manifest->input_delay_ticks > kMaxPolicyTicks
+		|| manifest->margin_ticks > kMaxPolicyTicks || manifest->reserved0 != 0u)
+		return OGB_INVALID_ARGUMENT;
+	return OGB_OK;
+}
+
+ogb_status checkReservedListPrefix(uint32_t structSize, uint32_t abiVersion, std::size_t fullSize)
+{
+	if (structSize == kReservedWorldListBytes && abiVersion == OGB_ABI_VERSION)
+		return OGB_NOT_IMPLEMENTED;
+	if (structSize != fullSize)
+		return OGB_BAD_SIZE;
+	if (abiVersion != OGB_ABI_VERSION)
+		return OGB_BAD_VERSION;
+	return OGB_OK;
+}
+
+ogb_status validateOfferShape(const ogb_world_offer& offer)
+{
+	if (offer.cells == 0u || offer.cells > OGB_MAX_TERRAIN_CELLS)
+		return OGB_INVALID_ARGUMENT;
+	const uint64_t side = static_cast<uint64_t>(offer.cells) + 1u;
+	if (static_cast<uint64_t>(offer.sample_count) != side * side)
+		return OGB_INVALID_ARGUMENT;
+	if (!std::isfinite(offer.spacing) || !(offer.spacing > 0.f))
+		return OGB_INVALID_ARGUMENT;
+	if (offer.height_encoding == OGB_HEIGHTS_F32)
+	{
+		if (offer.heights_f32 == nullptr || offer.heights_u16 != nullptr || offer.u16_scale != 0.0 || offer.u16_offset != 0.0)
+			return OGB_INVALID_ARGUMENT;
+		for (uint32_t sample = 0u; sample < offer.sample_count; ++sample)
+		{
+			if (!std::isfinite(offer.heights_f32[sample]))
+				return OGB_INVALID_ARGUMENT;
+		}
+	}
+	else if (offer.height_encoding == OGB_HEIGHTS_U16)
+	{
+		if (offer.heights_u16 == nullptr || offer.heights_f32 != nullptr || !finiteDouble(offer.u16_scale) || !(offer.u16_scale > 0.0)
+			|| !finiteDouble(offer.u16_offset))
+			return OGB_INVALID_ARGUMENT;
+	}
+	else
+	{
+		return OGB_INVALID_ARGUMENT;
+	}
+	if (offer.holes != nullptr)
+	{
+		for (uint32_t sample = 0u; sample < offer.sample_count; ++sample)
+		{
+			if (offer.holes[sample] > 1u)
+				return OGB_INVALID_ARGUMENT;
+		}
+	}
+	return OGB_OK;
+}
+
+bool offerWithinBounds(const ogb_world_offer& offer, const ogb_world_manifest& manifest)
+{
+	for (uint32_t sample = 0u; sample < offer.sample_count; ++sample)
+	{
+		const float height = offer.height_encoding == OGB_HEIGHTS_U16
+			? ogbWorld::decodeU16(offer.u16_scale, offer.u16_offset, offer.heights_u16[sample])
+			: offer.heights_f32[sample];
+		if (!(height >= manifest.min_height && height <= manifest.max_height))
+			return false;
+	}
+	return true;
+}
+
+bool offerMatchesManifest(const ogb_world_offer& offer, const ogb_world_manifest& manifest)
+{
+	return offer.cells == manifest.cells_per_chunk && std::bit_cast<uint32_t>(offer.spacing) == std::bit_cast<uint32_t>(manifest.spacing)
+		&& offer.height_encoding == manifest.height_encoding
+		&& std::bit_cast<uint64_t>(offer.u16_scale) == std::bit_cast<uint64_t>(manifest.u16_scale)
+		&& std::bit_cast<uint64_t>(offer.u16_offset) == std::bit_cast<uint64_t>(manifest.u16_offset);
 }
 
 double steadySeconds()
@@ -379,7 +518,7 @@ std::optional<ognet::Address> addressOf(const uint8_t (&ip)[4], uint16_t port)
 	return ognet::BsdDatagramBackend::resolve(ipv4Text(ip), port);
 }
 
-BrawlerStdGameConfig gameConfigOf(const ogb_peer_config& config)
+BrawlerStdGameConfig gameConfigOf(const ogb_peer_config& config, const ogb_world_manifest* manifest)
 {
 	BrawlerStdGameConfig gameConfig;
 	for (uint32_t point = 0u; point < config.spawn_point_count; ++point)
@@ -391,6 +530,8 @@ BrawlerStdGameConfig gameConfigOf(const ogb_peer_config& config)
 	}
 	if (config.has_kill_plane != 0u)
 		gameConfig.killPlaneHeight = config.kill_plane_height;
+	else if (manifest != nullptr)
+		gameConfig.killPlaneHeight = manifest->min_height - manifest->kill_plane_margin;
 	gameConfig.maxPlayers = static_cast<int>(config.max_players);
 	gameConfig.maxLocalPerConnection = static_cast<int>(config.max_local_players_per_connection);
 	return gameConfig;
@@ -405,18 +546,20 @@ ogsession::LocalPlayerAdmissionConfig deskConfigOf(const ogb_peer_config& config
 	return desk;
 }
 
-ognet::EndpointConfig endpointConfigOf(const ogb_peer_config& config)
+ognet::EndpointConfig endpointConfigOf(const ogb_peer_config& config, const ogb_world_manifest* manifest)
 {
 	ognet::EndpointConfig endpoint;
 	endpoint.role = config.role == OGB_ROLE_AUTHORITY ? ognet::Role::Server : ognet::Role::Client;
 	endpoint.bind.port = config.bind_port;
-	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(config);
+	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(config, manifest);
 	std::memcpy(endpoint.buildIdentity.data(), identity.data(), identity.size());
 	return endpoint;
 }
 
-StaticWorldDescription floorWorldOf(const ogb_peer_config& config)
+StaticWorldDescription floorWorldOf(const ogb_peer_config& config, bool streamedTerrain)
 {
+	if (streamedTerrain)
+		return StaticWorldDescription{};
 	StaticShapeDescriptor floor;
 	floor.shape = StaticBox{ glm::vec3(config.floor_half_extents[0], config.floor_half_extents[1], config.floor_half_extents[2]) };
 	floor.localToWorld = glm::translate(glm::mat4(1.f), glm::vec3(config.floor_center[0], config.floor_center[1], config.floor_center[2]));
@@ -426,6 +569,66 @@ StaticWorldDescription floorWorldOf(const ogb_peer_config& config)
 	StaticWorldDescription description;
 	description.shapes.push_back(floor);
 	return description;
+}
+
+CollisionCategories terrainCategories()
+{
+	return CollisionCategories::single(collisionCategory::world);
+}
+
+CollisionCategories terrainBlocking()
+{
+	return CollisionCategories{ StdTraits::kMappedCategories };
+}
+
+StaticStreamGuardInputs guardInputsOf(const StdTraits::StaticData& data, const ogb_world_manifest& manifest)
+{
+	const auto& movement = data.m_movementStaticData;
+	StaticStreamGuardInputs inputs;
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ movement.maxWalkSpeed, 0.f });
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ movement.dashSpeed, 0.f });
+	for (const auto& reaction : data.m_hitReactions)
+		inputs.velocityWriters.push_back(StaticStreamVelocityBound{ reaction.knockbackSpeed, 0.f });
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ data.m_projectileHitOnFlinchReaction.knockbackSpeed, 0.f });
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ 0.f, movement.terminalFallSpeed });
+	inputs.tickSeconds = 1.0 / static_cast<double>(ogbCapi::BrawlerBevyNetConfig::tickFrequencyHz);
+	inputs.rollbackWindowTicks = static_cast<uint32_t>(TimeConfig{}.rollbackWindowHardCap);
+	inputs.clientLeadTicks = manifest.client_lead_ticks;
+	inputs.inputDelayTicks = manifest.input_delay_ticks;
+	inputs.marginTicks = manifest.margin_ticks;
+	inputs.bodyRadiusMetres = movement.capsuleHalfHeight;
+	return inputs;
+}
+
+ogbWorld::StreamerSetup streamerSetupOf(const ogb_peer_config& config, const ogb_world_manifest& manifest,
+	const StdTraits::StaticData& data)
+{
+	ogbWorld::StreamerSetup setup;
+	setup.lattice = ogbWorld::latticeOf(manifest);
+	setup.gridK = manifest.grid_k;
+	setup.guard = staticStreamGuard(guardInputsOf(data, manifest));
+	const double span = setup.lattice.chunkMetres();
+	const double relief = static_cast<double>(manifest.max_height) - static_cast<double>(manifest.min_height);
+	const float diagonal = static_cast<float>(std::sqrt(2.0 * span * span + relief * relief));
+	setup.ringDepthTicks = JoltTickWorldHostConfig{}.clientRingDepthTicks;
+	setup.config = staticStreamConfig(setup.guard, diagonal, static_cast<float>(span), setup.ringDepthTicks);
+	for (uint32_t point = 0u; point < config.spawn_point_count; ++point)
+	{
+		const float (&xyz)[3] = config.spawn_points[point];
+		setup.targets.emplace_back(xyz[0], xyz[1], xyz[2]);
+	}
+	setup.categories = terrainCategories();
+	setup.blocking = terrainBlocking();
+	return setup;
+}
+
+StreamedStaticConfig streamedConfigOf(const ogb_world_manifest& manifest)
+{
+	StreamedStaticConfig streamed;
+	streamed.slots = manifest.grid_k * manifest.grid_k;
+	streamed.bodiesPerSlot = manifest.bodies_per_slot;
+	streamed.layerKeys.push_back(StreamedStaticLayerKey{ terrainCategories(), terrainBlocking() });
+	return streamed;
 }
 
 uint32_t disconnectReasonOf(ognet::DisconnectReason reason)
@@ -453,6 +656,16 @@ struct ogb_peer
 	uint64_t                                   refusalsDropped = 0u;
 	uint32_t                                   inputsDropped = 0u;
 	StdTraits::StaticData                      prototypeData = StdTraits::makeStaticData();
+	std::optional<ogb_world_manifest>          manifest;
+	std::optional<ogbWorld::Streamer>          world;
+	uint32_t                                   offersRefused = 0u;
+	std::vector<ogb_world_chunk>               released;
+	double                                     worldStartSeconds = 0.0;
+	std::map<uint32_t, uint32_t>               backedSince;
+	uint32_t                                   horizonLead = 0u;
+	uint32_t                                   horizonInputDelay = 0u;
+	uint64_t                                   horizonFrames = 0u;
+	ogbCapi::StreamedChanges                   streamedChanges;
 	std::unique_ptr<ognet::BsdDatagramBackend> backend;
 	std::optional<Host>                        host;
 
@@ -478,6 +691,9 @@ void checkMemberOrder()
 			&& __builtin_offsetof(ogb_peer, backend) < __builtin_offsetof(ogb_peer, host),
 		"ogb_peer members destruct in REVERSE declaration order. The host's threads write their log lines to the peer's "
 		"PeerContext and its endpoint calls the backend until it is destroyed: keep context < backend < host");
+	static_assert(__builtin_offsetof(ogb_peer, streamedChanges) < __builtin_offsetof(ogb_peer, host),
+		"ogb_peer members destruct in REVERSE declaration order. The host's world host holds a pointer to the peer's "
+		"StreamedChanges and drains it on its step thread until it is destroyed: keep streamedChanges < host");
 }
 
 template <typename FunctionT>
@@ -643,6 +859,170 @@ void stopHost(ogb_peer& peer)
 	peer.phase = OGB_PHASE_STOPPED;
 }
 
+template <typename... ValuesT>
+void logWorldLine(const char* format, ValuesT... values)
+{
+	char line[320];
+	std::snprintf(line, sizeof(line), format, values...);
+	ogsimhoststd::logLine(line);
+}
+
+void postWorldReport(ogb_peer& peer, const ogbWorld::FrameReport& report, uint32_t tick)
+{
+	for (const ogbWorld::Change& change : report.changes)
+	{
+		const bool add = change.op == ogbWorld::ChangeOp::Add;
+		peer.streamedChanges.post(ogbCapi::StreamedChange{ add, change.batch.slot, change.shapes });
+		logWorldLine("[Terrain.Chunk] op=%s coord=%d,%d slot=%u hash=0x%016llx tick=%u nearest=%.3f", add ? "add" : "remove",
+			gridBatchX(change.batch.key), gridBatchZ(change.batch.key), change.batch.slot, static_cast<unsigned long long>(change.hash),
+			tick, static_cast<double>(change.nearest));
+	}
+	for (const ogbWorld::Late& late : report.lateOnsets)
+	{
+		logWorldLine("[Warning][Terrain.Late] coord=%d,%d slot=%u tick=%u nearest=%.3f", gridBatchX(late.batch.key),
+			gridBatchZ(late.batch.key), late.batch.slot, tick, static_cast<double>(late.nearest));
+	}
+	for (const StaticStreamCollision& collision : report.collisionOnsets)
+	{
+		logWorldLine("[Warning][Terrain.SlotCollision] coord=%d,%d slot=%u holder=%d,%d tick=%u", gridBatchX(collision.refused.key),
+			gridBatchZ(collision.refused.key), collision.refused.slot, gridBatchX(collision.holder), gridBatchZ(collision.holder), tick);
+	}
+	peer.released.clear();
+	for (const StaticStreamBatch& batch : report.released)
+		peer.released.push_back(peer.world->setup().lattice.chunkOf(gridBatchX(batch.key), gridBatchZ(batch.key)));
+}
+
+uint32_t policyTickOf(ogb_peer& peer)
+{
+	if (peer.isAuthority())
+	{
+		const double elapsed = std::max(0.0, steadySeconds() - peer.worldStartSeconds);
+		return static_cast<uint32_t>(elapsed * static_cast<double>(ogbCapi::BrawlerBevyNetConfig::tickFrequencyHz));
+	}
+	if (const auto* const snapshot = peer.host->runtime().getDisplaySnapshot())
+		return snapshot->clock.predictionTick;
+	return 0u;
+}
+
+template <typename SnapshotT>
+std::optional<uint32_t> authorityAgreed(const SnapshotT& snapshot, uint32_t simId)
+{
+	const auto* const entry = snapshot.find(simId);
+	if (entry == nullptr)
+		return std::nullopt;
+	const uint32_t newest = snapshot.clock.predictionTick;
+	for (uint32_t back = 0u; back < ogsession::kSessionDisplayWindowTicks && back <= newest; ++back)
+	{
+		// ⛔G-11  docs/OgbCapi-guards.md
+		if (entry->applied.slotProvenance(newest - back) == SlotStateProvenance::AuthorityAgreedKeptPrediction)
+			return newest - back;
+	}
+	return std::nullopt;
+}
+
+void noteHorizon(ogb_peer& peer)
+{
+	const auto* const snapshot = peer.host->runtime().getDisplaySnapshot();
+	if (snapshot == nullptr)
+		return;
+	const DisplayClockReading& clock = snapshot->clock;
+	if (clock.authorityTick > 0u && clock.predictionTick >= clock.authorityTick)
+		peer.horizonLead = std::max(peer.horizonLead, clock.predictionTick - clock.authorityTick);
+	if (snapshot->tier.clientEffectiveInputDelayTicks > 0)
+		peer.horizonInputDelay = std::max(peer.horizonInputDelay, static_cast<uint32_t>(snapshot->tier.clientEffectiveInputDelayTicks));
+	if (++peer.horizonFrames % kHorizonEveryFrames == 0u)
+	{
+		logWorldLine("[Terrain.Horizon] lead=%u inputDelay=%u configuredLead=%u configuredInputDelay=%u tick=%u", peer.horizonLead,
+			peer.horizonInputDelay, peer.manifest->client_lead_ticks, peer.manifest->input_delay_ticks, clock.predictionTick);
+		peer.horizonLead = 0u;
+		peer.horizonInputDelay = 0u;
+	}
+}
+
+void countBody(ogb_peer& peer, std::map<uint32_t, uint32_t>& counted, uint32_t simId, const glm::vec3& position, uint32_t tick,
+	std::optional<uint32_t> agreed, std::vector<glm::vec3>& bodies)
+{
+	if (const auto known = peer.backedSince.find(simId); known != peer.backedSince.end())
+	{
+		counted.emplace(simId, known->second);
+	}
+	else
+	{
+		counted.emplace(simId, tick);
+		char agreedText[16] = "none";
+		if (agreed.has_value())
+			std::snprintf(agreedText, sizeof(agreedText), "%u", *agreed);
+		logWorldLine("[Terrain.Body] simId=%u counted tick=%u x=%.3f y=%.3f z=%.3f agreed=%s", simId, tick,
+			static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z), agreedText);
+	}
+	bodies.push_back(position);
+}
+
+std::vector<glm::vec3> policyBodies(ogb_peer& peer, uint32_t tick)
+{
+	std::vector<glm::vec3> bodies;
+	std::map<uint32_t, uint32_t> counted;
+	if (peer.isAuthority())
+	{
+		for (const auto& [simId, pose] : peer.host->renderSink().poses())
+		{
+			if (pose.applied)
+				countBody(peer, counted, simId, pose.position, tick, std::nullopt, bodies);
+		}
+	}
+	// ⛔G-08  docs/OgbCapi-guards.md
+	else if (const auto* const snapshot = peer.host->runtime().getDisplaySnapshot())
+	{
+		for (std::size_t index = 0u; index < snapshot->entryCount; ++index)
+		{
+			const auto& entry = snapshot->entries[index];
+			const std::optional<uint32_t> agreed = authorityAgreed(*snapshot, entry.simId);
+			// ⛔G-09  docs/OgbCapi-guards.md
+			if (!peer.backedSince.contains(entry.simId) && !agreed.has_value())
+				continue;
+			const glm::vec3 position = entry.vizState.getState().template get<brawlerMovementSimulation::State>().bodyState.position;
+			countBody(peer, counted, entry.simId, position, tick, agreed, bodies);
+		}
+	}
+	peer.backedSince = std::move(counted);
+	return bodies;
+}
+
+void serviceWorld(ogb_peer& peer)
+{
+	if (!peer.world.has_value() || !peer.world->started())
+		return;
+	const uint32_t tick = policyTickOf(peer);
+	const std::vector<glm::vec3> bodies = policyBodies(peer, tick);
+	postWorldReport(peer, peer.world->frame(tick, bodies), tick);
+	peer.streamedChanges.drainOnOwnerThread();
+	if (!peer.isAuthority())
+		noteHorizon(peer);
+}
+
+void logWorldStart(const ogb_peer& peer)
+{
+	const ogbWorld::StreamerSetup& setup = peer.world->setup();
+	const ogb_world_manifest& manifest = *peer.manifest;
+	const float killPlane = peer.config.has_kill_plane != 0u ? peer.config.kill_plane_height : manifest.min_height - manifest.kill_plane_margin;
+	logWorldLine("[Terrain.World] role=%s cells=%u spacing=%.3f origin=%.3f,%.3f heights=%.3f..%.3f encoding=%s K=%u slots=%u "
+		"bodiesPerSlot=%u targets=%zu startSet=%zu killPlane=%.3f",
+		peer.isAuthority() ? "authority" : "client", manifest.cells_per_chunk, static_cast<double>(manifest.spacing),
+		manifest.lattice_origin_x, manifest.lattice_origin_z, static_cast<double>(manifest.min_height),
+		static_cast<double>(manifest.max_height), manifest.height_encoding == OGB_HEIGHTS_U16 ? "u16" : "f32", manifest.grid_k,
+		peer.world->slotCount(), manifest.bodies_per_slot, setup.targets.size(), peer.world->wanted().size(),
+		static_cast<double>(killPlane));
+	HostLine guardLine;
+	ogsimhoststd::logLine(formatStaticStreamGuardLine(guardLine, setup.guard, setup.config));
+	const float reach = std::max(std::fabs(manifest.min_height), std::fabs(manifest.max_height));
+	if (reach > kSeamHeightMetres)
+	{
+		logWorldLine("[Warning][Terrain.Seam] heights reach %.1f m from 0; above %.0f m a float32 height step exceeds 0.1 mm, so "
+			"neighbouring chunks' shared edges can differ by more (og-simulation-jolt's per-shape range)", static_cast<double>(reach),
+			static_cast<double>(kSeamHeightMetres));
+	}
+}
+
 ogb_status checkLocalIndex(uint32_t localIndex)
 {
 	return localIndex < OGB_MAX_LOCAL_PLAYERS ? OGB_OK : OGB_INVALID_ARGUMENT;
@@ -720,18 +1100,39 @@ extern "C" ogb_status ogb_peer_config_identity(const ogb_peer_config* config, ui
 		return OGB_INVALID_ARGUMENT;
 	if (const ogb_status valid = validateConfig(config); valid != OGB_OK)
 		return valid;
-	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(*config);
+	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(*config, nullptr);
 	std::memcpy(out_identity, identity.data(), identity.size());
 	return OGB_OK;
 }
 
-extern "C" ogb_status ogb_peer_create(const ogb_peer_config* config, ogb_peer** out_peer)
+extern "C" ogb_status ogb_peer_config_world_identity(const ogb_peer_config* config, const ogb_world_manifest* manifest,
+	uint8_t out_identity[32])
+{
+	if (out_identity == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status valid = validateConfig(config); valid != OGB_OK)
+		return valid;
+	if (const ogb_status valid = validateManifest(manifest); valid != OGB_OK)
+		return valid;
+	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(*config, manifest);
+	std::memcpy(out_identity, identity.data(), identity.size());
+	return OGB_OK;
+}
+
+namespace
+{
+ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* manifest, ogb_peer** out_peer)
 {
 	if (out_peer == nullptr)
 		return OGB_INVALID_ARGUMENT;
 	*out_peer = nullptr;
 	if (const ogb_status valid = validateConfig(config); valid != OGB_OK)
 		return valid;
+	if (manifest != nullptr)
+	{
+		if (const ogb_status valid = validateManifest(manifest); valid != OGB_OK)
+			return valid;
+	}
 	const std::optional<ognet::Address> bindAddress = addressOf(config->bind_address, 0u);
 	if (!bindAddress.has_value())
 		return OGB_INVALID_ARGUMENT;
@@ -742,11 +1143,38 @@ extern "C" ogb_status ogb_peer_create(const ogb_peer_config* config, ogb_peer** 
 	peer->config = *config;
 	peer->localPlayers = brawlerLocalPlayers::LocalPlayerSet(static_cast<int>(config->max_players));
 	const ogsimhoststd::PeerScope scope(peer->context);
+	if (manifest != nullptr)
+	{
+		peer->manifest = *manifest;
+		peer->world.emplace(streamerSetupOf(*config, *manifest, peer->prototypeData));
+		peer->streamedChanges.configure(streamedConfigOf(*manifest));
+	}
 	const ognet::Role role = peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client;
 	peer->backend = std::make_unique<ognet::BsdDatagramBackend>(ogsimhoststd::udpBackendOptions(role, *bindAddress));
-	peer->host.emplace(*peer->backend, endpointConfigOf(*config), gameConfigOf(*config));
+	ogbCapi::t_capturingChanges = &peer->streamedChanges;
+	peer->host.emplace(*peer->backend, endpointConfigOf(*config, manifest), gameConfigOf(*config, manifest));
+	ogbCapi::t_capturingChanges = nullptr;
+	if (peer->world.has_value())
+		logWorldStart(*peer);
 	*out_peer = peer;
 	return OGB_OK;
+}
+} // namespace
+
+extern "C" ogb_status ogb_peer_create(const ogb_peer_config* config, ogb_peer** out_peer)
+{
+	return createPeer(config, nullptr, out_peer);
+}
+
+extern "C" ogb_status ogb_peer_create_world(const ogb_peer_config* config, const ogb_world_manifest* manifest, ogb_peer** out_peer)
+{
+	if (manifest == nullptr)
+	{
+		if (out_peer != nullptr)
+			*out_peer = nullptr;
+		return OGB_INVALID_ARGUMENT;
+	}
+	return createPeer(config, manifest, out_peer);
 }
 
 extern "C" ogb_status ogb_peer_open(ogb_peer* peer)
@@ -787,8 +1215,16 @@ extern "C" ogb_status ogb_peer_start_session(ogb_peer* peer)
 			return OGB_NOT_READY;
 		peer->ownSimId = *own;
 	}
+	if (peer->world.has_value())
+	{
+		if (!peer->world->startReady())
+			return OGB_NOT_READY;
+		peer->worldStartSeconds = steadySeconds();
+		postWorldReport(*peer, peer->world->start(0u), 0u);
+	}
 	// ⛔G-06  docs/OgbCapi-guards.md
-	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config), deskConfigOf(peer->config));
+	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config, peer->world.has_value()), deskConfigOf(peer->config));
+	peer->streamedChanges.drainOnOwnerThread();
 	if (!peer->isAuthority())
 	{
 		peer->host->addEntity(Entity{ peer->ownSimId, kInvalidSimConnection, true, StdTraits::makeSimulatable(peer->prototypeData),
@@ -812,6 +1248,8 @@ extern "C" ogb_status ogb_peer_frame(ogb_peer* peer, double frame_delta_seconds)
 	peer->host->frame(frame_delta_seconds);
 	if (!peer->isAuthority())
 		serviceClientFrame(*peer);
+	if (peer->phase == OGB_PHASE_STARTED)
+		serviceWorld(*peer);
 	++peer->frames;
 	return OGB_OK;
 }
@@ -874,7 +1312,8 @@ extern "C" ogb_status ogb_peer_counters(ogb_peer* peer, ogb_counters* out_counte
 	if (out_counters == nullptr)
 		return OGB_INVALID_ARGUMENT;
 	const uint32_t size = out_counters->struct_size == kCountersBeforeLocalPlayersBytes ? kCountersBeforeLocalPlayersBytes
-		: static_cast<uint32_t>(sizeof(ogb_counters));
+		: out_counters->struct_size == kCountersBeforeTerrainBytes                     ? kCountersBeforeTerrainBytes
+		                                                                               : static_cast<uint32_t>(sizeof(ogb_counters));
 	if (const ogb_status prefix = checkPrefix(out_counters->struct_size, out_counters->abi_version, size); prefix != OGB_OK)
 		return prefix;
 	ogb_counters counters{};
@@ -905,6 +1344,16 @@ extern "C" ogb_status ogb_peer_counters(ogb_peer* peer, ogb_counters* out_counte
 		if (const ogsession::SessionAuthorityPlayers* const desk = peer->host->runtime().authorityPlayers())
 			counters.seats_free = desk->seatsFree();
 	}
+	if (peer->world.has_value())
+	{
+		const StaticStreamCounts& stream = peer->world->counts();
+		counters.chunks_added = stream.added;
+		counters.chunks_removed = stream.removed;
+		counters.chunks_loaded = peer->world->loadedCount();
+		counters.chunks_late = stream.late;
+		counters.slot_collisions = stream.collisions;
+	}
+	counters.offers_refused = peer->offersRefused;
 	std::memcpy(out_counters, &counters, size);
 	return OGB_OK;
 }
@@ -1082,9 +1531,45 @@ extern "C" ogb_status ogb_peer_world_wanted(ogb_peer* peer, ogb_world_wanted* ou
 		return entered;
 	if (out_wanted == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(out_wanted->struct_size, out_wanted->abi_version, sizeof(ogb_world_wanted)); prefix != OGB_OK)
+	if (const ogb_status prefix = checkReservedListPrefix(out_wanted->struct_size, out_wanted->abi_version, sizeof(ogb_world_wanted));
+		prefix != OGB_OK)
 		return prefix;
-	return OGB_NOT_IMPLEMENTED;
+	if (out_wanted->element_size != sizeof(ogb_world_chunk))
+		return OGB_BAD_SIZE;
+	if ((out_wanted->chunks == nullptr && out_wanted->capacity > 0u) || out_wanted->reserved0 != 0u)
+		return OGB_INVALID_ARGUMENT;
+	uint32_t count = 0u;
+	if (peer->world.has_value() && peer->phase != OGB_PHASE_STOPPED)
+	{
+		for (const StaticStreamBatch& batch : peer->world->wanted())
+		{
+			if (count < out_wanted->capacity)
+				out_wanted->chunks[count] = peer->world->setup().lattice.chunkOf(gridBatchX(batch.key), gridBatchZ(batch.key));
+			++count;
+		}
+	}
+	out_wanted->count = count;
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_peer_world_released(ogb_peer* peer, ogb_world_released* out_released)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (out_released == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status prefix = checkPrefix(out_released->struct_size, out_released->abi_version, sizeof(ogb_world_released));
+		prefix != OGB_OK)
+		return prefix;
+	if (out_released->element_size != sizeof(ogb_world_chunk))
+		return OGB_BAD_SIZE;
+	if ((out_released->chunks == nullptr && out_released->capacity > 0u) || out_released->reserved0 != 0u)
+		return OGB_INVALID_ARGUMENT;
+	const uint32_t count = static_cast<uint32_t>(peer->released.size());
+	for (uint32_t index = 0u; index < count && index < out_released->capacity; ++index)
+		out_released->chunks[index] = peer->released[index];
+	out_released->count = count;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_world_offer(ogb_peer* peer, const ogb_world_offer* offer)
@@ -1093,9 +1578,28 @@ extern "C" ogb_status ogb_peer_world_offer(ogb_peer* peer, const ogb_world_offer
 		return entered;
 	if (offer == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(offer->struct_size, offer->abi_version, sizeof(ogb_world_offer)); prefix != OGB_OK)
+	if (const ogb_status prefix = checkReservedListPrefix(offer->struct_size, offer->abi_version, sizeof(ogb_world_offer)); prefix != OGB_OK)
 		return prefix;
-	return OGB_NOT_IMPLEMENTED;
+	if (const ogb_status shape = validateOfferShape(*offer); shape != OGB_OK)
+		return shape;
+	if (peer->phase == OGB_PHASE_STOPPED)
+		return OGB_BAD_STATE;
+	if (!peer->world.has_value())
+		return OGB_NOT_WANTED;
+	if (!offerMatchesManifest(*offer, *peer->manifest) || !offerWithinBounds(*offer, *peer->manifest))
+		return OGB_INVALID_ARGUMENT;
+	const ogsimhoststd::PeerScope scope(peer->context);
+	const uint64_t recomputed = ogbWorld::chunkContentHash(*offer);
+	if (recomputed != offer->content_hash)
+	{
+		++peer->offersRefused;
+		logWorldLine("[Warning][Terrain.Offer] refused coord=%d,%d reason=hash offered=0x%016llx recomputed=0x%016llx", offer->cx,
+			offer->cz, static_cast<unsigned long long>(offer->content_hash), static_cast<unsigned long long>(recomputed));
+		return OGB_HASH_MISMATCH;
+	}
+	if (peer->world->offer(ogbWorld::chunkOfOffer(*offer, recomputed)) != ogbWorld::OfferOutcome::Accepted)
+		return OGB_NOT_WANTED;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_local_player_join(ogb_peer* peer, uint8_t* out_local_index)
@@ -1213,5 +1717,49 @@ extern "C" ogb_status ogb_local_coop_key_names(const char** out_add, const char*
 		return OGB_INVALID_ARGUMENT;
 	*out_add = brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.data();
 	*out_remove = brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.data();
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_world_manifest_init(ogb_world_manifest* manifest)
+{
+	if (manifest == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	*manifest = ogb_world_manifest{};
+	manifest->struct_size = sizeof(ogb_world_manifest);
+	manifest->abi_version = OGB_ABI_VERSION;
+	manifest->spacing = 1.f;
+	manifest->cells_per_chunk = 64u;
+	manifest->min_height = -8.f;
+	manifest->max_height = 8.f;
+	manifest->height_encoding = OGB_HEIGHTS_F32;
+	manifest->grid_k = 8u;
+	manifest->bodies_per_slot = 1u;
+	manifest->kill_plane_margin = 5.f;
+	manifest->client_lead_ticks = 6u;
+	manifest->input_delay_ticks = 7u;
+	manifest->margin_ticks = 4u;
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_world_identity(const ogb_world_manifest* manifest, uint8_t out_identity[32])
+{
+	if (out_identity == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status valid = validateManifest(manifest); valid != OGB_OK)
+		return valid;
+	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = ogbWorld::worldIdentity(*manifest);
+	std::memcpy(out_identity, identity.data(), identity.size());
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_world_chunk_hash(const ogb_world_offer* offer, uint64_t* out_hash)
+{
+	if (offer == nullptr || out_hash == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status prefix = checkPrefix(offer->struct_size, offer->abi_version, sizeof(ogb_world_offer)); prefix != OGB_OK)
+		return prefix;
+	if (const ogb_status shape = validateOfferShape(*offer); shape != OGB_OK)
+		return shape;
+	*out_hash = ogbWorld::chunkContentHash(*offer);
 	return OGB_OK;
 }

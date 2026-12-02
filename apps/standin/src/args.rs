@@ -7,9 +7,15 @@ use std::time::Duration;
 
 pub const USAGE: &str = "usage:
   standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
-          [--max-players <1..8>] [--max-local-players <1..4>]
+          [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
   standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>]
-          [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>]
+          [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
+  FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]
+           (the flat box floor; default half extents 15,0.5,15 at 0,-0.5,0)
+  TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
+           [--preload-target <X,Z>]...
+           (streams SeededTerrain; --provider-delay holds the chunks requested after the start S seconds;
+           each --preload-target, at most 7, replaces the next spawn slot from slot 1 on)
   standin            (prints the ABI version and the backend token)";
 
 /// `--max-players`' range: og-brawler's `hardPlayerCeiling`, the ABI's `max_players` range.
@@ -18,6 +24,12 @@ pub const MAX_PLAYERS: u32 = 8;
 pub const MAX_LOCAL_PLAYERS: u32 = 4;
 
 pub const DEFAULT_SEED: [u8; 32] = [0x5A; 32];
+
+/// `--spawn-clearance`'s default: the height of a spawn point above the terrain, metres.
+pub const DEFAULT_SPAWN_CLEARANCE: f32 = 1.2;
+
+/// `--preload-target`'s limit: the spawn slots after slot 0.
+pub const MAX_PRELOAD_TARGETS: usize = 7;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -38,6 +50,20 @@ pub struct Args {
     pub ready_timeout: Duration,
     pub max_players: Option<u32>,
     pub max_local_players: Option<u32>,
+    pub terrain_seed: Option<u64>,
+    pub spawn_centre: [f64; 2],
+    pub spawn_clearance: f32,
+    pub provider_delay: Option<Duration>,
+    pub floor_half_extents: Option<[f32; 3]>,
+    pub floor_centre: Option<[f32; 3]>,
+    pub preload_targets: Vec<[f64; 2]>,
+}
+
+impl Args {
+    /// Whether a floor flag was given.
+    pub fn floor_given(&self) -> bool {
+        self.floor_half_extents.is_some() || self.floor_centre.is_some()
+    }
 }
 
 impl Args {
@@ -58,6 +84,13 @@ impl Args {
             ready_timeout: Duration::from_secs(20),
             max_players: None,
             max_local_players: None,
+            terrain_seed: None,
+            spawn_centre: [0.0, 0.0],
+            spawn_clearance: DEFAULT_SPAWN_CLEARANCE,
+            provider_delay: None,
+            floor_half_extents: None,
+            floor_centre: None,
+            preload_targets: Vec::new(),
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -103,8 +136,61 @@ impl Args {
                         MAX_LOCAL_PLAYERS,
                     )?)
                 }
+                "--terrain-seed" => {
+                    let text = value()?;
+                    args.terrain_seed = Some(text.parse::<u64>().map_err(|_| {
+                        format!("--terrain-seed {text}: not an unsigned 64-bit number")
+                    })?);
+                }
+                "--spawn-centre" => args.spawn_centre = parse_xz("--spawn-centre", &value()?)?,
+                "--preload-target" => {
+                    let target = parse_xz("--preload-target", &value()?)?;
+                    if args.preload_targets.len() == MAX_PRELOAD_TARGETS {
+                        return Err(format!(
+                            "--preload-target: at most {MAX_PRELOAD_TARGETS}, one per spawn slot after slot 0"
+                        ));
+                    }
+                    args.preload_targets.push(target);
+                }
+                "--floor-half-extents" => {
+                    args.floor_half_extents =
+                        Some(parse_xyz("--floor-half-extents", &value()?, true)?)
+                }
+                "--floor-centre" => {
+                    args.floor_centre = Some(parse_xyz("--floor-centre", &value()?, false)?)
+                }
+                "--provider-delay" => {
+                    let text = value()?;
+                    let seconds: f64 = text
+                        .parse()
+                        .ok()
+                        .filter(|seconds: &f64| seconds.is_finite() && *seconds > 0.0)
+                        .ok_or_else(|| format!("--provider-delay {text}: not a positive number"))?;
+                    args.provider_delay = Some(Duration::from_secs_f64(seconds));
+                }
+                "--spawn-clearance" => {
+                    let text = value()?;
+                    args.spawn_clearance = text
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|metres: &f32| metres.is_finite() && *metres > 0.0)
+                        .ok_or_else(|| {
+                            format!("--spawn-clearance {text}: not a positive number")
+                        })?;
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
+        }
+        if args.terrain_seed.is_some() && args.floor_given() {
+            return Err(
+                "--floor-half-extents and --floor-centre build the flat floor; --terrain-seed streams terrain instead"
+                    .to_owned(),
+            );
+        }
+        if args.terrain_seed.is_none() && !args.preload_targets.is_empty() {
+            return Err(
+                "--preload-target needs --terrain-seed: it preloads streamed terrain".to_owned(),
+            );
         }
         args.mode = match (server, client) {
             (false, false) => {
@@ -154,6 +240,39 @@ impl Args {
         }
         Ok(args)
     }
+}
+
+fn parse_xz(flag: &str, text: &str) -> Result<[f64; 2], String> {
+    let bad = || format!("{flag} {text}: not two finite numbers X,Z");
+    let (x, z) = text.split_once(',').ok_or_else(bad)?;
+    let x: f64 = x.trim().parse().map_err(|_| bad())?;
+    let z: f64 = z.trim().parse().map_err(|_| bad())?;
+    if !x.is_finite() || !z.is_finite() {
+        return Err(bad());
+    }
+    Ok([x, z])
+}
+
+fn parse_xyz(flag: &str, text: &str, positive: bool) -> Result<[f32; 3], String> {
+    let bad = || {
+        format!(
+            "{flag} {text}: not three finite{} numbers X,Y,Z",
+            if positive { " positive" } else { "" }
+        )
+    };
+    let mut values = [0.0f32; 3];
+    let mut parts = text.split(',');
+    for value in &mut values {
+        *value = parts
+            .next()
+            .and_then(|part| part.trim().parse::<f32>().ok())
+            .filter(|value| value.is_finite() && (!positive || *value > 0.0))
+            .ok_or_else(bad)?;
+    }
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    Ok(values)
 }
 
 fn parse_port(text: &str) -> Result<u16, String> {
@@ -274,8 +393,141 @@ mod tests {
     }
 
     #[test]
+    fn the_terrain_flags_parse() {
+        let server = parse(&[
+            "--server",
+            "--port",
+            "7001",
+            "--terrain-seed",
+            "18446744073709551615",
+            "--spawn-centre",
+            "58.5,-12",
+            "--spawn-clearance",
+            "3.1",
+        ])
+        .unwrap();
+        assert_eq!(server.terrain_seed, Some(u64::MAX));
+        assert_eq!(server.spawn_centre, [58.5, -12.0]);
+        assert_eq!(server.spawn_clearance, 3.1);
+        assert_eq!(server.provider_delay, None);
+        let delayed = parse(&["--server", "--port", "7001", "--provider-delay", "97.5"]).unwrap();
+        assert_eq!(delayed.provider_delay, Some(Duration::from_secs_f64(97.5)));
+        let plain = parse(&["--server", "--port", "7001"]).unwrap();
+        assert_eq!(plain.terrain_seed, None);
+        assert_eq!(plain.spawn_centre, [0.0, 0.0]);
+        assert_eq!(plain.spawn_clearance, DEFAULT_SPAWN_CLEARANCE);
+    }
+
+    #[test]
+    fn the_floor_and_preload_flags_parse() {
+        let floor = parse(&[
+            "--server",
+            "--port",
+            "7001",
+            "--floor-half-extents",
+            "60,0.5,20",
+            "--floor-centre",
+            "45, -0.5, 0",
+        ])
+        .unwrap();
+        assert_eq!(floor.floor_half_extents, Some([60.0, 0.5, 20.0]));
+        assert_eq!(floor.floor_centre, Some([45.0, -0.5, 0.0]));
+        assert!(floor.floor_given());
+        let centre_only =
+            parse(&["--server", "--port", "7001", "--floor-centre", "1,2,3"]).unwrap();
+        assert_eq!(
+            (centre_only.floor_half_extents, centre_only.floor_centre),
+            (None, Some([1.0, 2.0, 3.0]))
+        );
+        assert!(centre_only.floor_given());
+        let plain = parse(&["--server", "--port", "7001"]).unwrap();
+        assert_eq!((plain.floor_half_extents, plain.floor_centre), (None, None));
+        assert!(!plain.floor_given());
+        assert!(plain.preload_targets.is_empty());
+
+        let mut words = vec![
+            "--client",
+            "--connect",
+            "127.0.0.1:7001",
+            "--headless",
+            "--terrain-seed",
+            "7",
+        ];
+        let targets = [
+            "32,32", "32,96", "160,32", "160,96", "232,64", "-1.5,2", "0,0",
+        ];
+        for target in targets {
+            words.extend(["--preload-target", target]);
+        }
+        let preload = parse(&words).unwrap();
+        assert_eq!(
+            preload.preload_targets,
+            vec![
+                [32.0, 32.0],
+                [32.0, 96.0],
+                [160.0, 32.0],
+                [160.0, 96.0],
+                [232.0, 64.0],
+                [-1.5, 2.0],
+                [0.0, 0.0]
+            ]
+        );
+        assert_eq!(preload.preload_targets.len(), MAX_PRELOAD_TARGETS);
+        words.extend(["--preload-target", "1,1"]);
+        assert!(parse(&words).unwrap_err().contains("at most 7"));
+    }
+
+    #[test]
+    fn each_floor_and_preload_refusal_is_its_own() {
+        for (words, reason) in [
+            (&["--floor-half-extents", "1,inf,1"][..], "finite positive"),
+            (&["--floor-half-extents", "1,NaN,1"], "finite positive"),
+            (&["--floor-half-extents", "1e39,1,1"], "finite positive"),
+            (&["--floor-half-extents", "0,1,1"], "finite positive"),
+            (&["--floor-half-extents", "1,-0.5,1"], "finite positive"),
+            (&["--floor-half-extents", "1,1"], "finite positive"),
+            (&["--floor-half-extents", "1,1,1,1"], "finite positive"),
+            (&["--floor-half-extents"], "needs a value"),
+            (&["--floor-centre", "0,-inf,0"], "three finite numbers"),
+            (&["--floor-centre", "0,x,0"], "three finite numbers"),
+            (&["--floor-centre"], "needs a value"),
+            (
+                &["--terrain-seed", "7", "--floor-half-extents", "60,0.5,20"],
+                "--terrain-seed streams terrain instead",
+            ),
+            (
+                &["--floor-centre", "45,-0.5,0", "--terrain-seed", "7"],
+                "--terrain-seed streams terrain instead",
+            ),
+            (&["--preload-target", "32,32"], "needs --terrain-seed"),
+            (
+                &["--terrain-seed", "7", "--preload-target", "32,nan"],
+                "two finite numbers",
+            ),
+            (
+                &["--terrain-seed", "7", "--preload-target", "32"],
+                "two finite numbers",
+            ),
+            (
+                &["--terrain-seed", "7", "--preload-target"],
+                "needs a value",
+            ),
+        ] {
+            let mut line = vec!["--server", "--port", "1"];
+            line.extend(words);
+            let error = parse(&line).expect_err(&format!("{words:?} was accepted"));
+            assert!(error.contains(reason), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
     fn every_malformed_command_line_is_refused() {
         for words in [
+            &["--server", "--port", "1", "--terrain-seed", "-1"][..],
+            &["--server", "--port", "1", "--spawn-centre", "1"],
+            &["--server", "--port", "1", "--spawn-centre", "1,inf"],
+            &["--server", "--port", "1", "--spawn-clearance", "0"],
+            &["--server", "--port", "1", "--provider-delay", "-1"],
             &["--server"][..],
             &["--server", "--port", "0"],
             &["--server", "--port", "70000"],

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # bevy_og_brawler — rationale
 
-For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55): the
+For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55;
+streamed terrain, task 11, §10): the
 Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
 `og-brawler` (`OgbCrates-rationale.md`) and adds no C++. One guard, `BevyOgBrawler-guards.md` G-01: an entity's tags are
 its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
@@ -364,3 +365,19 @@ and for that frame it is listed with `is_local=0`. Task 54's review flagged this
 - The primary does the same before its first correction, which is why the session tests wait for its spawn point.
 - Task 57's director, which counts a local brawler from its first presented pose, would frame the origin for those
   frames.
+
+## 10. Streamed terrain (task 11)
+
+- **`BrawlerTerrain`** is the host's terrain provider, inserted as a non-`Send` resource (`App::insert_non_send`), since a
+  provider with a worker thread holds a channel receiver. Without it the plugin streams nothing and the peer's world, if it
+  has one, never starts (`OGB_NOT_READY`).
+- **The system** `stream_terrain` runs in `OgBrawlerSystems::Frame`, chained before `drive_peer`, on an opened or started
+  peer. It reads the chunks the peer released during its last frame and forgets them; reads the chunks it wants and
+  requests each one not yet requested from the provider; then polls the provider until it is empty and offers every chunk.
+  So a chunk offered in a frame is in that frame's plan.
+- **Requested once:** a chunk stays requested until the peer releases it or refuses it with `NotWanted`; either makes it
+  requestable again. A provider that refuses a rectangle (`RequestError`), or an offer refused otherwise, is the system's
+  error: `PeerStatus::error` takes it.
+- **Tests** (`src/terrain.rs`, a fake peer door over `FlatTerrain`): a wanted chunk is requested once and offered when
+  ready, and requested again once released; a chunk refused with `NotWanted` is requestable again; a refused offer and a
+  refused rectangle are the system's errors. The terrain_walk scenario drives it end to end (`Scenario-rationale.md` §8).

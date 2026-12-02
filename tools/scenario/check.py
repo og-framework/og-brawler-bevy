@@ -193,7 +193,7 @@ def baseline(log):
 
 def main():
     parser = argparse.ArgumentParser(description="Checks a scenario run's logs.")
-    parser.add_argument("scenario", nargs="?", choices=("default", "coop"), default="default",
+    parser.add_argument("scenario", nargs="?", choices=("default", "coop", "terrain_walk"), default="default",
                         help="the scenario run.py ran; a run.json that names another is refused")
     parser.add_argument("run_dir")
     args = parser.parse_args()
@@ -207,6 +207,9 @@ def main():
     if args.scenario == "coop":
         import coop_check
         return coop_check.main(args.run_dir)
+    if args.scenario == "terrain_walk":
+        import terrain_check
+        return terrain_check.main(args.run_dir)
     checker = Checker(args.run_dir)
     passed = checker.run_checks()
     for name, ok, detail in checker.results:

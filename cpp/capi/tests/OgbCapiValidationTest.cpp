@@ -300,22 +300,52 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_peer_present(peer, &present)) == OGB_NOT_IMPLEMENTED);
 
 	ogb_world_wanted wanted = prefixed<ogb_world_wanted>();
+	wanted.element_size = sizeof(ogb_world_chunk);
 	ogb_world_wanted wantedBadSize = badSize<ogb_world_wanted>();
 	ogb_world_wanted wantedBadVersion = badVersion<ogb_world_wanted>();
+	ogb_world_wanted wantedReserved = prefixed<ogb_world_wanted>();
+	wantedReserved.struct_size = 8u;
+	ogb_world_wanted wantedBadElement = wanted;
+	wantedBadElement.element_size = sizeof(ogb_world_chunk) + 8u;
+	ogb_world_wanted wantedNoArray = wanted;
+	wantedNoArray.capacity = 1u;
 	CHECK((ogb_peer_world_wanted(nullptr, &wanted)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_world_wanted(peer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_world_wanted(peer, &wantedBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_peer_world_wanted(peer, &wantedBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_peer_world_wanted(peer, &wanted)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_world_wanted(peer, &wantedReserved)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_world_wanted(peer, &wantedBadElement)) == OGB_BAD_SIZE);
+	CHECK((ogb_peer_world_wanted(peer, &wantedNoArray)) == OGB_INVALID_ARGUMENT);
+	wanted.count = 99u;
+	CHECK((ogb_peer_world_wanted(peer, &wanted)) == OGB_OK);
+	CHECK(wanted.count == 0u);
+
+	ogb_world_released released = prefixed<ogb_world_released>();
+	released.element_size = sizeof(ogb_world_chunk);
+	ogb_world_released releasedBadSize = badSize<ogb_world_released>();
+	ogb_world_released releasedBadVersion = badVersion<ogb_world_released>();
+	ogb_world_released releasedBadElement = released;
+	releasedBadElement.element_size = 0u;
+	CHECK((ogb_peer_world_released(nullptr, &released)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_world_released(peer, nullptr)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_world_released(peer, &releasedBadSize)) == OGB_BAD_SIZE);
+	CHECK((ogb_peer_world_released(peer, &releasedBadVersion)) == OGB_BAD_VERSION);
+	CHECK((ogb_peer_world_released(peer, &releasedBadElement)) == OGB_BAD_SIZE);
+	released.count = 99u;
+	CHECK((ogb_peer_world_released(peer, &released)) == OGB_OK);
+	CHECK(released.count == 0u);
 
 	const ogb_world_offer offer = prefixed<ogb_world_offer>();
 	const ogb_world_offer offerBadSize = badSize<ogb_world_offer>();
 	const ogb_world_offer offerBadVersion = badVersion<ogb_world_offer>();
+	ogb_world_offer offerReserved = prefixed<ogb_world_offer>();
+	offerReserved.struct_size = 8u;
 	CHECK((ogb_peer_world_offer(nullptr, &offer)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_world_offer(peer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_world_offer(peer, &offerBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_peer_world_offer(peer, &offerBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_peer_world_offer(peer, &offer)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_world_offer(peer, &offerReserved)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_world_offer(peer, &offer)) == OGB_INVALID_ARGUMENT);
 
 	ogb_humanoid_model_data model = prefixed<ogb_humanoid_model_data>();
 	ogb_humanoid_model_data modelBadSize = badSize<ogb_humanoid_model_data>();
@@ -447,6 +477,7 @@ TEST_CASE("OgbCapi.EveryPeerCallFromAnotherThreadReturnsWrongThread", "[ogb]")
 		ogb_present present = prefixed<ogb_present>();
 		ogb_world_wanted wanted = prefixed<ogb_world_wanted>();
 		const ogb_world_offer offer = prefixed<ogb_world_offer>();
+		ogb_world_released released = prefixed<ogb_world_released>();
 		std::uint8_t localIndex = 0u;
 		ogb_local_player players[8] = {};
 		char notice[8] = {};
@@ -469,10 +500,11 @@ TEST_CASE("OgbCapi.EveryPeerCallFromAnotherThreadReturnsWrongThread", "[ogb]")
 		statuses.push_back(ogb_peer_local_player_request(peer, 0u, 0u));
 		statuses.push_back(ogb_peer_local_players(peer, players, sizeof(ogb_local_player), &count));
 		statuses.push_back(ogb_peer_local_player_notice(peer, notice, sizeof(notice), &count));
+		statuses.push_back(ogb_peer_world_released(peer, &released));
 		statuses.push_back(ogb_peer_destroy(peer));
 	});
 	other.join();
-	REQUIRE(statuses.size() == 20u);
+	REQUIRE(statuses.size() == 21u);
 	for (std::size_t index = 0u; index < statuses.size(); ++index)
 	{
 		INFO("call " << index);
@@ -553,6 +585,32 @@ TEST_CASE("OgbCapi.CountersTakeTheBOneGateSizeAndFillOnlyItsFields", "[ogb]")
 		counters.abi_version = OGB_ABI_VERSION;
 		CHECK(ogb_peer_counters(server.peer, &counters) == OGB_BAD_SIZE);
 	}
+}
+
+TEST_CASE("OgbCapi.CountersTakeTheCoopGateSizeAndFillOnlyItsFields", "[ogb]")
+{
+	PeerHandle server(authorityConfig());
+	constexpr std::uint32_t kCoopBytes = 80u;
+	static_assert(offsetof(ogb_counters, chunks_added) == kCoopBytes, "the terrain counters start where task 54's 80 bytes ended");
+	std::vector<unsigned char> bytes(sizeof(ogb_counters), 0xABu);
+	ogb_counters header{};
+	header.struct_size = kCoopBytes;
+	header.abi_version = OGB_ABI_VERSION;
+	std::memcpy(bytes.data(), &header, 8u);
+	CHECK(ogb_peer_counters(server.peer, reinterpret_cast<ogb_counters*>(bytes.data())) == OGB_OK);
+	ogb_counters written{};
+	std::memcpy(&written, bytes.data(), sizeof(written));
+	CHECK(written.struct_size == kCoopBytes);
+	CHECK(written.seats_free == 0u);
+	for (std::size_t index = kCoopBytes; index < bytes.size(); ++index)
+	{
+		INFO("byte " << index);
+		CHECK(bytes[index] == 0xABu);
+	}
+	ogb_counters full = prefixed<ogb_counters>();
+	CHECK(ogb_peer_counters(server.peer, &full) == OGB_OK);
+	CHECK(full.struct_size == sizeof(ogb_counters));
+	CHECK(full.chunks_loaded == 0u);
 }
 
 namespace
@@ -664,10 +722,25 @@ TEST_CASE("OgbCapi.ZEveryStatusCodeOfVersionZeroWasSeen", "[ogb]")
 	REQUIRE(connected.done);
 	seen.insert(connected.leaveWithOnlyThePrimary);
 	seen.insert(connected.fourthJoin);
+	{
+		const ogb_world_manifest manifest = terrainManifest(8u);
+		ogb_peer_config worldConfig = authorityConfig();
+		setSpawnPoints(worldConfig, { { 4.f, 3.f, 4.f } });
+		ogb_peer* worldPeer = nullptr;
+		REQUIRE(ogb_peer_create_world(&worldConfig, &manifest, &worldPeer) == OGB_OK);
+		TerrainHost terrain(manifest, 1u);
+		std::vector<float> heights;
+		const ogb_world_offer far = terrain.offerOf(40, 40, heights);
+		seen.insert(ogb_peer_world_offer(worldPeer, &far));
+		ogb_world_offer wrong = terrain.offerOf(0, 0, heights);
+		wrong.content_hash ^= 1u;
+		seen.insert(ogb_peer_world_offer(worldPeer, &wrong));
+		REQUIRE(ogb_peer_destroy(worldPeer) == OGB_OK);
+	}
 
 	const std::set<ogb_status> expected{ OGB_OK, OGB_INVALID_ARGUMENT, OGB_BAD_SIZE, OGB_BAD_VERSION, OGB_WRONG_THREAD, OGB_BAD_STATE,
 		OGB_ALREADY_STARTED, OGB_NOT_READY, OGB_WRONG_ROLE, OGB_OPEN_FAILED, OGB_NOT_IMPLEMENTED, OGB_LOCAL_PLAYER_LIMIT, OGB_NOT_CONNECTED,
-		OGB_NO_LOCAL_PLAYER };
+		OGB_NO_LOCAL_PLAYER, OGB_HASH_MISMATCH, OGB_NOT_WANTED };
 	INFO("seen " << seen.size() << " codes");
 	CHECK(seen == expected);
 }

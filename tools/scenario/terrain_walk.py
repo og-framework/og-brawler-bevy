@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BUSL-1.1
+# docs/Scenario-rationale.md
+
+TICKS_PER_SECOND = 60.0
+WARMUP_SECONDS = 2.0
+GIVE_UP_SECONDS = 30.0
+
+ROLES = ("server", "client1")
+CLIENTS = ("client1",)
+
+TERRAIN_SEED = 7
+SPAWN_CENTRE = (55.0, 58.0)
+DROP_METRES = 2.0
+REST_ABOVE_GROUND = 1.06
+SPAWN_CLEARANCE = REST_ABOVE_GROUND + DROP_METRES
+CAPSULE_HALF_HEIGHT = 0.96
+CAPSULE_RADIUS = 0.42
+
+STAND_TICKS = 300
+LEGS = (
+    (STAND_TICKS, (1.0, 0.0), 600),
+    (STAND_TICKS + 600, (0.0, 1.0), 600),
+    (STAND_TICKS + 1200, (-0.7071, -0.7071), 900),
+    (STAND_TICKS + 2100, (1.0, 0.0), 5400),
+)
+WALK_END_TICK = LEGS[-1][0] + LEGS[-1][2]
+SCRIPT_TICKS = WALK_END_TICK + STAND_TICKS
+SERVER_QUIT_TICK = SCRIPT_TICKS + 120
+
+
+def seconds_of(tick):
+    return tick / TICKS_PER_SECOND
+
+
+def terrain_args(seed):
+    return ["--terrain-seed", str(seed), "--spawn-centre", "%g,%g" % SPAWN_CENTRE,
+            "--spawn-clearance", "%g" % SPAWN_CLEARANCE]
+
+
+def script_text(role):
+    if role == "server":
+        return "# the authority sends no input; it quits after the client\n%d quit\n" % SERVER_QUIT_TICK
+    lines = ["# client 1: stand %d ticks, walk across chunk edges and through a corner, stand %d ticks" % (
+        STAND_TICKS, STAND_TICKS), "0 idle"]
+    for start, (x, z), _ in LEGS:
+        lines.append("%d move %g %g" % (start, x, z))
+    lines.append("%d idle" % WALK_END_TICK)
+    lines.append("%d quit" % SCRIPT_TICKS)
+    return "\n".join(lines) + "\n"

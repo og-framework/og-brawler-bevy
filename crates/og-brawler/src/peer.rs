@@ -18,6 +18,7 @@ use crate::types::{
     Brawler, Counters, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp, PeerInfo, Phase, Pose, Role,
     ScriptedInput,
 };
+use crate::world::{WorldChunk, offer_of};
 
 /// One og-brawler session peer, owned on the thread that created it; `Drop` stops and destroys it.
 pub struct Peer {
@@ -47,7 +48,12 @@ impl Peer {
     pub fn create(config: &PeerConfig) -> Result<Peer> {
         ready()?;
         let mut raw = null_mut();
-        let status = unsafe { sys::ogb_peer_create(config.as_raw(), &mut raw) };
+        let status = match config.world_config() {
+            None => unsafe { sys::ogb_peer_create(config.as_raw(), &mut raw) },
+            Some(world) => unsafe {
+                sys::ogb_peer_create_world(config.as_raw(), world.as_raw(), &mut raw)
+            },
+        };
         try_drain();
         check(status)?;
         let raw = NonNull::new(raw).ok_or(Error::InvalidArgument)?;
@@ -170,6 +176,56 @@ impl Peer {
         })
     }
 
+    /// Replaces `out` with the terrain chunks the peer wants offered and does not hold yet.
+    pub fn world_wanted_into(&self, out: &mut Vec<WorldChunk>) -> Result<()> {
+        let peer = self.raw.as_ptr();
+        let raw = read_list(WORLD_LIST_CAPACITY, |list, capacity, count| {
+            let mut wanted = sys::ogb_world_wanted {
+                struct_size: size_of::<sys::ogb_world_wanted>() as u32,
+                abi_version: sys::OGB_ABI_VERSION,
+                chunks: list,
+                element_size: element_size::<sys::ogb_world_chunk>(),
+                capacity,
+                ..Default::default()
+            };
+            let status = unsafe { sys::ogb_peer_world_wanted(peer, &mut wanted) };
+            unsafe { *count = wanted.count };
+            status
+        })?;
+        out.clear();
+        out.extend(raw.iter().map(WorldChunk::from_raw));
+        Ok(())
+    }
+
+    /// Replaces `out` with the terrain chunks the peer released during its last frame.
+    pub fn world_released_into(&self, out: &mut Vec<WorldChunk>) -> Result<()> {
+        let peer = self.raw.as_ptr();
+        let raw = read_list(WORLD_LIST_CAPACITY, |list, capacity, count| {
+            let mut released = sys::ogb_world_released {
+                struct_size: size_of::<sys::ogb_world_released>() as u32,
+                abi_version: sys::OGB_ABI_VERSION,
+                chunks: list,
+                element_size: element_size::<sys::ogb_world_chunk>(),
+                capacity,
+                ..Default::default()
+            };
+            let status = unsafe { sys::ogb_peer_world_released(peer, &mut released) };
+            unsafe { *count = released.count };
+            status
+        })?;
+        out.clear();
+        out.extend(raw.iter().map(WorldChunk::from_raw));
+        Ok(())
+    }
+
+    /// Offers a wanted terrain chunk; the library recomputes its hash and refuses a mismatch.
+    pub fn offer_chunk(&mut self, chunk: &og_terrain::Chunk) -> Result<()> {
+        let offer = offer_of(chunk)?;
+        let status = unsafe { sys::ogb_peer_world_offer(self.raw.as_ptr(), &offer) };
+        try_drain();
+        check(status)
+    }
+
     /// Asks the server for the lowest local player index not yet wanted, and returns it.
     pub fn local_player_join(&mut self) -> Result<u8> {
         let mut index = 0u8;
@@ -247,6 +303,7 @@ impl Peer {
 }
 
 const LOCAL_PLAYER_SLOTS: usize = 8;
+const WORLD_LIST_CAPACITY: u32 = 64;
 
 fn read_notice(
     mut call: impl FnMut(*mut c_char, u32, *mut u32) -> sys::ogb_status,

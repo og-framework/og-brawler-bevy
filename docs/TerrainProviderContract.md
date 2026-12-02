@@ -28,7 +28,7 @@ wrong.
   any provider's tests can run (§13).
 - What it does not hold: the Jolt heightfield shape and its quantisation range (task 8), static batches and rule R
   (task 27), the anchored frame (task 13), the C ABI's recomputation of the hash and the `[Terrain.Chunk]` log line
-  (task 11).
+  (task 11, `docs/OgbWorld-rationale.md`).
 
 ## 2. The layout
 
@@ -92,8 +92,9 @@ sample as a function of its lattice index gets this bit for bit by construction;
 - Heights are world Y in metres. The anchor (design §8) is subtracted later, at the C ABI, not here.
 - A U16 chunk and its F32 conversion hash differently before the conversion and identically after it (§7, and the
   test `u16_tile_hashes_equal_its_f32_conversion_only_after_conversion`). A peer that receives U16 and one that
-  receives the converted F32 therefore agree only after both have converted. The C ABI (task 11) decides which form it
-  hashes; the crate offers both.
+  receives the converted F32 therefore agree only after both have converted. The C ABI (task 11) hashes the form it
+  is offered and inserts its f32 conversion; the world identity holds the encoding, so peers that agree on the world
+  offer the same form (`docs/OgbWorld-rationale.md` §3, §4).
 - Unreal's landscape is the case U16 exists for: R1 §4 gives scale = (actor Z scale / 128) cm, to be converted to
   metres. Task 32 checks it.
 
@@ -159,8 +160,9 @@ float enters as its IEEE bit pattern.
   count, so whatever follows the samples is either nothing or the hole section.
 - `Chunk::content_hash` hashes the fields as they are. `Chunk::validate` checks the counts (samples = (N+1)², the hole
   mask empty or (N+1)²) and N ≥ 1.
-- The provider computes the hash when it produces a chunk. The C ABI recomputes it and refuses a mismatch (task 11).
-  Every peer logs `[Terrain.Chunk] coord=… hash=… slot=… tick=…`, and the gates compare those lines (task 11).
+- The provider computes the hash when it produces a chunk. The C ABI recomputes it and refuses a mismatch with
+  `OGB_HASH_MISMATCH` (task 11). Every peer logs `[Terrain.Chunk] op=… coord=… slot=… hash=… tick=… nearest=…`, and
+  the scenario check and the gates compare those lines (`docs/OgbWorld-rationale.md` §8).
 
 ## 8. The world manifest and its identity
 
@@ -199,8 +201,8 @@ different world is refused at og-net's handshake (`BuildMismatch`), with no wire
 - **The widening rule, 64 to 32 bytes.** `WorldManifest::identity` returns four lanes of 8 bytes
   (`WORLD_IDENTITY_LANES`): bytes 8k..8k+8 are the little-endian FNV-1a 64 of the byte k followed by the manifest
   bytes, for k = 0, 1, 2, 3. The prefix makes the lanes differ. FNV-1a is not a cryptographic hash: the identity guards
-  against mistakes, not against a peer that lies. How the C side folds it into og-net's 32-byte `buildIdentity` is
-  task 11's.
+  against mistakes, not against a peer that lies. The C side folds it into og-net's 32-byte `buildIdentity` as the
+  world manifest's provider identity (`docs/OgbWorld-rationale.md` §3).
 - The tests show the identity changing when the anchor's X moves by one chunk (64 m), with the seed, the generator
   version, the parameter hash, the golden hash, a height bound, K, a spawn point, the match area, a baked hash and the
   game hash, and they pin one identity.

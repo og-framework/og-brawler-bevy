@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coop  # noqa: E402
 import scenario  # noqa: E402
+import terrain_walk  # noqa: E402
 
 BUSY_PROCESS = re.compile(
     r"^(wow.*|overwatch.*|diablo.*|d4.*|hearthstone.*|sc2.*|starcraft.*|heroesofthestorm.*|cod.*|"
@@ -178,6 +179,28 @@ def coop_timeline(launcher, epoch_file, events):
     return epoch
 
 
+def terrain_timeline(launcher, epoch_file, events):
+    server = launcher.launch("server")
+    events["server_ready"] = wait_for_line(launcher.log_of("server"), "[Standin.Ready]", server,
+                                           terrain_walk.GIVE_UP_SECONDS)
+    time.sleep(terrain_walk.WARMUP_SECONDS)
+    client = launcher.launch("client1")
+    events["client1_own"] = wait_for_line(launcher.log_of("client1"), "[Standin.Own]", client,
+                                          terrain_walk.GIVE_UP_SECONDS)
+    epoch = time.time()
+    write_atomically(epoch_file, "%.6f\n" % epoch)
+    print("%s epoch %.6f written" % (time.strftime("%H:%M:%S"), epoch), flush=True)
+    launcher.wait_all(epoch + terrain_walk.seconds_of(terrain_walk.SERVER_QUIT_TICK) + terrain_walk.GIVE_UP_SECONDS)
+    return epoch
+
+
+def terrain_extra_args(bad_terrain_seed, provider_delay):
+    client_seed = terrain_walk.TERRAIN_SEED + (1 if bad_terrain_seed else 0)
+    delay = ["--provider-delay", "%g" % provider_delay] if provider_delay else []
+    return {"server": terrain_walk.terrain_args(terrain_walk.TERRAIN_SEED) + delay,
+            "client1": terrain_walk.terrain_args(client_seed) + delay}
+
+
 def coop_extra_args(max_local_players):
     players = ["--max-players", str(coop.MAX_PLAYERS)]
     return {"server": players + ["--max-local-players", str(max_local_players)], "client1": players,
@@ -186,22 +209,35 @@ def coop_extra_args(max_local_players):
 
 def main():
     parser = argparse.ArgumentParser(description="Runs a headless scenario as processes.")
-    parser.add_argument("scenario", nargs="?", choices=("default", "coop"), default="default",
-                        help="default: task 6's leave and rejoin; coop: two local players on client 1")
+    parser.add_argument("scenario", nargs="?", choices=("default", "coop", "terrain_walk"), default="default",
+                        help="default: task 6's leave and rejoin; coop: two local players on client 1; terrain_walk: "
+                             "streamed terrain, a walk across chunk edges")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     parser.add_argument("--exe", default=None)
     parser.add_argument("--bad-seed", choices=scenario.CLIENTS, default=None)
     parser.add_argument("--max-local-players", type=int, choices=range(1, coop.MAX_LOCAL_PLAYERS + 1),
                         default=coop.MAX_LOCAL_PLAYERS, help="coop: the server's limit per connection")
+    parser.add_argument("--provider-delay", type=float, default=None,
+                        help="terrain_walk: every peer holds the chunks it requests after its start this many seconds")
+    parser.add_argument("--bad-terrain-seed", action="store_true",
+                        help="terrain_walk: the client streams the terrain of the seed plus one")
+    parser.add_argument("--allow-busy", action="store_true",
+                        help="run while a game or an editor runs; the busy list goes into run.json")
     args = parser.parse_args()
+    if args.scenario != "default" and args.bad_seed is not None:
+        print("run.py: --bad-seed is the default scenario's control", file=sys.stderr)
+        return 2
+    if args.scenario != "terrain_walk" and (args.bad_terrain_seed or args.provider_delay is not None):
+        print("run.py: --bad-terrain-seed and --provider-delay are the terrain_walk scenario's controls", file=sys.stderr)
+        return 2
     if args.scenario == "coop" and args.bad_seed is not None:
         print("run.py: --bad-seed is the default scenario's control", file=sys.stderr)
         return 2
     if args.scenario == "default" and args.max_local_players != coop.MAX_LOCAL_PLAYERS:
         print("run.py: --max-local-players is the coop scenario's control", file=sys.stderr)
         return 2
-    plan = coop if args.scenario == "coop" else scenario
+    plan = {"coop": coop, "terrain_walk": terrain_walk}.get(args.scenario, scenario)
 
     repo = Path(args.repo).resolve()
     exe = Path(args.exe).resolve() if args.exe else repo / "target" / "debug" / "standin.exe"
@@ -220,7 +256,7 @@ def main():
     busy = busy_processes(processes)
     print("%s host check: %d processes; games or editors running: %s" % (
         time.strftime("%H:%M:%S"), len(processes), ", ".join(busy) if busy else "none"), flush=True)
-    if busy:
+    if busy and not args.allow_busy:
         print("run.py: a game or an Unreal Editor is running; the scenario is a measurement and waits", file=sys.stderr)
         return 3
 
@@ -232,11 +268,17 @@ def main():
     epoch_file = run_dir / "epoch.txt"
     print("%s server port 127.0.0.1:%d" % (time.strftime("%H:%M:%S"), server_port), flush=True)
 
-    extra_args = coop_extra_args(args.max_local_players) if args.scenario == "coop" else None
+    extra_args = None
+    if args.scenario == "coop":
+        extra_args = coop_extra_args(args.max_local_players)
+    elif args.scenario == "terrain_walk":
+        extra_args = terrain_extra_args(args.bad_terrain_seed, args.provider_delay)
     launcher = Launcher(exe, repo, run_dir, args.tag, epoch_file, server_port, args.bad_seed, extra_args)
     events = {}
     if args.scenario == "coop":
         epoch = coop_timeline(launcher, epoch_file, events)
+    elif args.scenario == "terrain_walk":
+        epoch = terrain_timeline(launcher, epoch_file, events)
     else:
         epoch = default_timeline(launcher, epoch_file, events)
 
@@ -251,6 +293,11 @@ def main():
               "waits": {name: line is not None for name, line in events.items()}, "roles": launcher.records}
     if args.scenario == "coop":
         record["max_local_players"] = args.max_local_players
+    if args.scenario == "terrain_walk":
+        record["terrain_seed"] = terrain_walk.TERRAIN_SEED
+        record["bad_terrain_seed"] = args.bad_terrain_seed
+        record["provider_delay"] = args.provider_delay
+    record["allow_busy"] = args.allow_busy
     write_atomically(run_dir / "run.json", json.dumps(record, indent=2) + "\n")
     print("%s run.json written; ports %s" % (time.strftime("%H:%M:%S"), bound), flush=True)
     return 0
