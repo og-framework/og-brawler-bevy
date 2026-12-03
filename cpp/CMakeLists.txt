@@ -70,8 +70,17 @@ if(OGB_BUILD_TESTS)
     target_include_directories(ogb_catch2 PUBLIC "${OGB_CATCH2_SOURCE_DIR}")
     enable_language(C)
     file(GLOB OGB_CAPI_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/capi/tests/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/capi/tests/*.c")
-    add_executable(ogb_capi_tests tests/OgbCapiTest.cpp ${OGB_CAPI_TEST_SOURCES})
+    set(OGB_DRIFT_RIG_SOURCE "${OGB_DIR_og_brawler_tests}/Source/OGBrawlerStdTests/Std/BrawlerDriftRigTest.cpp")
+    if(NOT OGB_DIR_og_brawler_tests OR NOT EXISTS "${OGB_DRIFT_RIG_SOURCE}")
+        message(FATAL_ERROR "og-brawler-bevy: OGB_BUILD_TESTS compiles og-brawler-tests' drift rig, Source/OGBrawlerStdTests/Std/BrawlerDriftRigTest.cpp, "
+            "and og-brawler-tests is missing; clone with --recurse-submodules, or run git submodule update --init")
+    endif()
+    set_source_files_properties("${OGB_DRIFT_RIG_SOURCE}" PROPERTIES COMPILE_DEFINITIONS WITH_LOW_LEVEL_TESTS=1)
+    add_executable(ogb_capi_tests tests/OgbCapiTest.cpp ${OGB_CAPI_TEST_SOURCES} "${OGB_DRIFT_RIG_SOURCE}")
     set_target_properties(ogb_capi_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_link_libraries(ogb_capi_tests PRIVATE og_brawler_capi ogb_catch2)
     add_test(NAME ogb_capi_tests COMMAND ogb_capi_tests "[ogb]")
+    add_test(NAME ogb_drift_rig_matches_ubt COMMAND "${CMAKE_COMMAND}" -E env
+        "OGB_DRIFT_REFERENCE=${CMAKE_CURRENT_SOURCE_DIR}/capi/tests/BrawlerDriftRigUbtHashes.txt"
+        "$<TARGET_FILE:ogb_capi_tests>" "[brawler_drift_hashes]")
 endif()

@@ -21,6 +21,8 @@ For `cpp/CMakeLists.txt`, `cpp/cmake/OgbSourceMap.cmake`, `cpp/source_map.txt`, 
 <!-- lint-external-ref: OGB_CONFIGURED_SOURCE_ROOT -- an internal CMake cache variable, set in cpp/cmake/OgbSourceMap.cmake; the lint does not index CMake files -->
 <!-- lint-external-ref: ogb_capi_tests -- a CMake target, the add_executable in cpp/CMakeLists.txt; the lint does not index CMake files -->
 <!-- lint-external-ref: OGB_CATCH2_DIR -- a CMake cache variable, set in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: ogb_drift_rig_matches_ubt -- a CTest test, the add_test in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: OGBrawlerStdTests -- og-brawler-unreal's UBT test target (Source/OGBrawlerStdTests), outside this tree -->
 
 ## 1. Two ways in
 
@@ -109,7 +111,8 @@ updated.
 ## 6. The development switch, `OGB_SOURCE_ROOT` (layout review M-5)
 
 **The map.** `cpp/source_map.txt` names the seven repositories. Each line gives:
-- the role: `lib` is compiled; `test` is not compiled by this build;
+- the role: `lib` is compiled; `test` is not compiled by the library build. A tests build (`OGB_BUILD_TESTS`) compiles
+  one og-brawler-tests file (§7);
 - the path in this repository (`extern/<name>`);
 - the path inside og-brawler-unreal;
 - the expected `origin`.
@@ -119,7 +122,7 @@ names.
 
 **Off (unset or empty).** Everything builds from `extern/`. Configure prints each repository's path, HEAD, `origin` and
 whether its checkout is modified. A missing `lib` submodule is an error; a missing test repository is not, because a host
-game's build needs none.
+game's build needs none. A tests build needs og-brawler-tests and refuses to configure without it (§7).
 
 **On.** The environment variable names og-brawler-unreal's root, and every repository comes from its og-brawler-unreal
 path. The point is that one uncommitted product edit is built by both superprojects before the user commits it and moves
@@ -154,6 +157,19 @@ build: a build compiles that tree's working files as they stand.
 
 `OGB_BUILD_TESTS` is OFF by default, and `build.rs` forces it OFF, so consumers never build tests.
 - With it ON, `ogb_capi_tests` builds against `og_brawler_capi` and registers with CTest.
+- `ogb_capi_tests` also compiles og-brawler-tests' `Source/OGBrawlerStdTests/Std/BrawlerDriftRigTest.cpp` (task 61b),
+  with `WITH_LOW_LEVEL_TESTS=1`. It is the file Unreal's UBT compiles in `OGBrawlerStdTests`, so both builds step one
+  rig. Its cases are hidden (`[.]`), so `[ogb]` does not run them.
+- A second CTest test, `ogb_drift_rig_matches_ubt`, runs `[brawler_drift_hashes]` with `OGB_DRIFT_REFERENCE` set to
+  `cpp/capi/tests/BrawlerDriftRigUbtHashes.txt`. That file holds UBT's per-tick hashes (the Jolt world and each brawler's
+  synced state) for 1 200 ticks, at the origin and at the anchor (29 952, 0, 29 952). They were written by
+  `OGBrawlerStdTests` (Development Win64, `/fp:precise`) with `OGB_DRIFT_HASHES`. The test fails and names the first
+  tick that differs.
+- Without `OGB_DRIFT_REFERENCE` the case compares nothing and passes. So the variable is set inside the test's own command
+  (`cmake -E env`), not in a separate test property that an edit could drop on its own.
+- The reference comes from UBT, never from this build. When a pin move changes how the brawler or Jolt steps, record
+  it again under UBT and copy it here in the same change. A difference that only this build shows is a cross-build
+  divergence.
 - Catch2 v3.4.0's amalgamated files are vendored in `third_party/catch2`, under BSL-1.0, from the upstream tag's
   `extras/`.
 - UE's `ThirdParty/Catch2/v3.4.0` copy is a different, regenerated amalgamation (it adds an `IRunCapture` hook), so this
