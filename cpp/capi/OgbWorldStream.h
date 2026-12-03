@@ -437,6 +437,35 @@ struct Appearance
 	std::optional<uint32_t> startTick;
 };
 
+struct StartReach
+{
+	double   metresPerTick = 0.0;
+	uint32_t budgetTicks = 0u;
+};
+
+inline StartReach startReachOf(const StaticStreamGuard& guard, const StaticStreamConfig& config)
+{
+	return StartReach{ static_cast<double>(guard.vMax) * guard.tickSeconds, startBudgetTicks(guard, config) };
+}
+
+enum class StartPlacement : uint8_t
+{
+	Displayed,
+	FirstHeld,
+	Held,
+	OwnedAfterHold,
+	ExpiredHold,
+};
+
+struct Placement
+{
+	glm::vec3      position{ 0.f };
+	StartPlacement kind = StartPlacement::Displayed;
+	double         distance = 0.0;
+	double         reach = 0.0;
+	uint32_t       heldTicks = 0u;
+};
+
 class ClientStarts
 {
 public:
@@ -444,9 +473,9 @@ public:
 
 	bool noteUnder(uint32_t simId, StaticBatchKey key) { return m_under.emplace(simId, key.value).second; }
 
-	void approve(uint32_t simId, uint32_t authorityTick)
+	void approve(uint32_t simId, uint32_t authorityTick, const glm::vec3& position)
 	{
-		m_startTicks[simId] = authorityTick;
+		m_starts[simId] = Start{ authorityTick, position };
 		m_waits.erase(simId);
 	}
 
@@ -454,10 +483,37 @@ public:
 	{
 		if (!m_seen.insert(simId).second)
 			return Appearance{};
-		const auto started = m_startTicks.find(simId);
-		if (started == m_startTicks.end())
+		const auto started = m_starts.find(simId);
+		if (started == m_starts.end())
 			return Appearance{ true, std::nullopt };
-		return Appearance{ true, started->second };
+		return Appearance{ true, started->second.tick };
+	}
+
+	Placement place(uint32_t simId, const glm::vec3& displayed, uint32_t tick, const StartReach& reach)
+	{
+		const auto started = m_starts.find(simId);
+		if (started == m_starts.end() || started->second.owned)
+			return Placement{ displayed };
+		Start& start = started->second;
+		const uint32_t age = tick > start.tick ? tick - start.tick : 0u;
+		const double dx = static_cast<double>(displayed.x) - static_cast<double>(start.position.x);
+		const double dy = static_cast<double>(displayed.y) - static_cast<double>(start.position.y);
+		const double dz = static_cast<double>(displayed.z) - static_cast<double>(start.position.z);
+		const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+		const double limit = reach.metresPerTick * (static_cast<double>(age) + 1.0);
+		const uint32_t heldTicks = start.heldSince.has_value() && tick > *start.heldSince ? tick - *start.heldSince : 0u;
+		if (distance <= limit || age > reach.budgetTicks)
+		{
+			start.owned = true;
+			StartPlacement kind = StartPlacement::Displayed;
+			if (start.heldSince.has_value())
+				kind = distance <= limit ? StartPlacement::OwnedAfterHold : StartPlacement::ExpiredHold;
+			return Placement{ displayed, kind, distance, limit, heldTicks };
+		}
+		if (start.heldSince.has_value())
+			return Placement{ start.position, StartPlacement::Held, distance, limit, heldTicks };
+		start.heldSince = tick;
+		return Placement{ start.position, StartPlacement::FirstHeld, distance, limit, 0u };
 	}
 
 	template <typename F>
@@ -477,19 +533,27 @@ public:
 				++seen;
 				continue;
 			}
-			m_startTicks.erase(*seen);
+			m_starts.erase(*seen);
 			seen = m_seen.erase(seen);
 		}
 	}
 
 	bool seen(uint32_t simId) const { return m_seen.contains(simId); }
-	bool started(uint32_t simId) const { return m_startTicks.contains(simId); }
+	bool started(uint32_t simId) const { return m_starts.contains(simId); }
 	bool waiting(uint32_t simId) const { return m_waits.contains(simId); }
 
 private:
+	struct Start
+	{
+		uint32_t                tick = 0u;
+		glm::vec3               position{ 0.f };
+		bool                    owned = false;
+		std::optional<uint32_t> heldSince;
+	};
+
 	std::map<uint32_t, StartWait>           m_waits;
 	std::set<std::pair<uint32_t, uint64_t>> m_under;
-	std::map<uint32_t, uint32_t>            m_startTicks;
+	std::map<uint32_t, Start>               m_starts;
 	std::set<uint32_t>                      m_seen;
 };
 

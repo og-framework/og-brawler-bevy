@@ -1023,7 +1023,7 @@ TEST_CASE("OgbWorld.ARegisteredBrawlerIsForgottenOnlyOnceTheSnapshotDropsIt", "[
 	CHECK(starts.noteWaiting(kId, ogbWorld::StartWait{ 11u, 2.0 }).frames == first.frames);
 	CHECK(starts.noteUnder(kId, gridBatchKey(3, 4)));
 	CHECK_FALSE(starts.noteUnder(kId, gridBatchKey(3, 4)));
-	starts.approve(kId, 88u);
+	starts.approve(kId, 88u, glm::vec3(1.f, 2.f, 3.f));
 	CHECK_FALSE(starts.waiting(kId));
 	(void)starts.noteWaiting(kOther, ogbWorld::StartWait{ 12u, 3.0 });
 
@@ -1046,7 +1046,7 @@ TEST_CASE("OgbWorld.ARegisteredBrawlerIsForgottenOnlyOnceTheSnapshotDropsIt", "[
 		CHECK_FALSE(starts.seen(kId));
 		CHECK_FALSE(starts.started(kId));
 
-		starts.approve(kId, 200u);
+		starts.approve(kId, 200u, glm::vec3(1.f, 2.f, 3.f));
 		CHECK(startedAt(starts.appeared(kId), 200u));
 	}
 	SECTION("the roster leave and the snapshot's absence in one frame")
@@ -1071,6 +1071,97 @@ TEST_CASE("OgbWorld.ARegisteredBrawlerIsForgottenOnlyOnceTheSnapshotDropsIt", "[
 		const ogbWorld::Appearance unstarted = starts.appeared(kOther);
 		CHECK(unstarted.first);
 		CHECK_FALSE(unstarted.startTick.has_value());
+	}
+}
+
+TEST_CASE("OgbWorld.AStartedBrawlerWhoseFirstDisplayedStateIsTheEmptySlotIsCountedAtItsStart", "[ogb]")
+{
+	const ogbWorld::StreamerSetup shipped = shippedGuardSetup(64.0, 0.96f);
+	const ogbWorld::StartReach reach = ogbWorld::startReachOf(shipped.guard, shipped.config);
+	CHECK(std::fabs(reach.metresPerTick - 28.284 / 60.0) < 0.0001);
+	CHECK(reach.budgetTicks == 77u);
+	const auto closeTo = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(a - b) < 0.0005f; };
+	ogbWorld::ClientStarts starts;
+
+	SECTION("lc_coop_duel_2: a resimulation in the start's step restored the empty slot, so the first state read the origin")
+	{
+		constexpr uint32_t kId = 8u;
+		const glm::vec3 start(164.172f, 2.141f, 94.821f);
+		const glm::vec3 emptySlot(0.f, -0.003f, 0.f);
+		starts.approve(kId, 8608u, start);
+		REQUIRE(starts.appeared(kId).startTick == std::optional<uint32_t>{ 8608u });
+
+		const ogbWorld::Placement first = starts.place(kId, emptySlot, 8613u, reach);
+		INFO("distance " << first.distance << " reach " << first.reach);
+		CHECK(closeTo(first.position, start));
+		CHECK(first.kind == ogbWorld::StartPlacement::FirstHeld);
+		CHECK(std::fabs(first.distance - 189.600) < 0.001);
+		CHECK(std::fabs(first.reach - 6.0 * reach.metresPerTick) < 1e-9);
+
+		const ogbWorld::Placement second = starts.place(kId, glm::vec3(0.f, -0.012f, 0.f), 8615u, reach);
+		CHECK(closeTo(second.position, start));
+		CHECK(second.kind == ogbWorld::StartPlacement::Held);
+		CHECK(second.heldTicks == 2u);
+
+		const glm::vec3 own(164.180f, 2.139f, 94.822f);
+		const ogbWorld::Placement owned = starts.place(kId, own, 8617u, reach);
+		CHECK(closeTo(owned.position, own));
+		CHECK(owned.kind == ogbWorld::StartPlacement::OwnedAfterHold);
+		CHECK(owned.heldTicks == 4u);
+
+		const glm::vec3 later(0.f, 1.f, 0.f);
+		const ogbWorld::Placement latched = starts.place(kId, later, 8618u, reach);
+		CHECK(closeTo(latched.position, later));
+		CHECK(latched.kind == ogbWorld::StartPlacement::Displayed);
+	}
+	SECTION("a brawler whose first state is its own is counted where it is displayed, from its first appearance")
+	{
+		const glm::vec3 start(57.121f, 3.553f, 60.121f);
+		const glm::vec3 own(57.121f, 3.536f, 60.121f);
+		starts.approve(2u, 134u, start);
+		const ogbWorld::Placement first = starts.place(2u, own, 139u, reach);
+		CHECK(closeTo(first.position, own));
+		CHECK(first.kind == ogbWorld::StartPlacement::Displayed);
+		const glm::vec3 teleported(400.f, 0.f, 400.f);
+		CHECK(closeTo(starts.place(2u, teleported, 140u, reach).position, teleported));
+	}
+	SECTION("the reach is the start's travel at v_max for one tick more than its age")
+	{
+		const glm::vec3 start(100.f, 0.f, 100.f);
+		starts.approve(3u, 1000u, start);
+		const float limit = static_cast<float>(reach.metresPerTick * 6.0);
+		CHECK(starts.place(3u, start + glm::vec3(limit * 1.001f, 0.f, 0.f), 1005u, reach).kind == ogbWorld::StartPlacement::FirstHeld);
+		CHECK(starts.place(3u, start + glm::vec3(0.f, 0.f, -limit * 0.999f), 1005u, reach).kind
+			== ogbWorld::StartPlacement::OwnedAfterHold);
+	}
+	SECTION("a hold ends at the start budget, so a state that stays away is counted where it is displayed")
+	{
+		const glm::vec3 start(164.172f, 2.141f, 94.821f);
+		const glm::vec3 away(0.f, -0.003f, 0.f);
+		starts.approve(4u, 100u, start);
+		CHECK(starts.place(4u, away, 105u, reach).kind == ogbWorld::StartPlacement::FirstHeld);
+		CHECK(closeTo(starts.place(4u, away, 100u + reach.budgetTicks, reach).position, start));
+		const ogbWorld::Placement expired = starts.place(4u, away, 101u + reach.budgetTicks, reach);
+		CHECK(closeTo(expired.position, away));
+		CHECK(expired.kind == ogbWorld::StartPlacement::ExpiredHold);
+		CHECK(expired.heldTicks == reach.budgetTicks - 4u);
+	}
+	SECTION("a start within reach of the sim origin counts the origin")
+	{
+		const glm::vec3 start(1.f, 0.f, 1.f);
+		const glm::vec3 emptySlot(0.f, -0.003f, 0.f);
+		starts.approve(5u, 100u, start);
+		CHECK(starts.place(5u, emptySlot, 105u, reach).kind == ogbWorld::StartPlacement::Displayed);
+	}
+	SECTION("an id without a start, or whose start the snapshot's absence dropped, is counted where it is displayed")
+	{
+		const glm::vec3 origin(0.f, 0.f, 0.f);
+		CHECK(starts.place(6u, origin, 10u, reach).kind == ogbWorld::StartPlacement::Displayed);
+		starts.approve(7u, 100u, glm::vec3(164.f, 2.f, 94.f));
+		CHECK(starts.appeared(7u).first);
+		starts.keepPresent([](uint32_t) { return false; });
+		CHECK_FALSE(starts.started(7u));
+		CHECK(starts.place(7u, origin, 105u, reach).kind == ogbWorld::StartPlacement::Displayed);
 	}
 }
 

@@ -4,7 +4,7 @@
 For `cpp/capi/OgbWorldStream.h`, the world parts of `cpp/capi/OgbCapi.cpp` and `include/og_brawler.h`,
 `StreamingWorldHost` in `cpp/capi/BrawlerBevyTraits.h`, and the tests `cpp/capi/tests/OgbWorldTest.cpp`,
 `cpp/capi/tests/OgbWorldSessionTest.cpp` and `cpp/capi/tests/OgbWorldSeamTest.cpp`. The C ABI's general rules are in
-`OgbCapi-rationale.md`; its prohibitions, G-08 and G-16 to G-18 among them, in `OgbCapi-guards.md`.
+`OgbCapi-rationale.md`; its prohibitions, G-08, G-16 to G-18 and G-23 among them, in `OgbCapi-guards.md`.
 
 <!-- lint-external-ref: impl/design_terrain_count/design.md -- the terrain-count design in the initiative's workspace, outside this repository -->
 
@@ -202,9 +202,10 @@ The Bevy plugin runs steps 2 and 4's host half every frame before the peer's fra
   it monotonic.
 - **The bodies** (G-08). An authority feeds its presenter's poses. A client feeds every entry of its display snapshot,
   which is every registered brawler, at its newest simulated root position, from the first frame the snapshot lists it
-  (task 11b). `backedSince` holds the ids counted in the previous frame, each with the tick it was first counted at, so
-  `[Terrain.Body]` is logged once when a body enters the policy; a brawler the snapshot no longer lists leaves the policy
-  in that frame.
+  (task 11b); a started brawler whose displayed state is not yet within its start's reach is counted at its start
+  (task 83, G-23, §13). `backedSince` holds the ids counted in the previous frame, each with the tick it was first
+  counted at, so `[Terrain.Body]` is logged once when a body enters the policy; a brawler the snapshot no longer lists
+  leaves the policy in that frame.
   - **Why counting from registration is sound.** A client starts every brawler at the authority's position, and only
     once every batch within R_t of that position is applied (task 76d, §13). The start target holds that disc until the
     first count, and the counted body holds it after, so the true body stays more than G from every batch that can
@@ -280,7 +281,9 @@ A forward in `SessionRuntime` would make this subclass unnecessary; it is a prod
 | `[Warning][Terrain.Late] coord=… slot=… tick=… nearest=…` | per onset of a late chunk |
 | `[Warning][Terrain.SlotCollision] coord=… slot=… holder=cx,cz tick=…` | per onset of a refused chunk whose slot is held |
 | `[Warning][Terrain.Offer] refused coord=… reason=hash offered=… recomputed=…` | per offer refused for its hash |
-| `[Terrain.Body] simId=… counted tick=… x=… y=… z=… role=authority\|client` | when a body enters the policy (§5), at its sim-frame position; on a client that is the frame the brawler first appears in the display snapshot, the frame of its `[Terrain.Registered]` |
+| `[Terrain.Body] simId=… counted tick=… x=… y=… z=… role=authority\|client` | when a body enters the policy (§5), at its sim-frame position; on a client that is the frame the brawler first appears in the display snapshot, the frame of its `[Terrain.Registered]`, and the position is the start's while the brawler is held (§13, G-23) |
+| `[Warning][Terrain.StartHeld] simId=… tick=… x=… y=… z=… distance=… reach=…` | a client, once per start, in the first frame `ClientStarts::place` counts the brawler at its start because its displayed state is beyond the start's reach (§13): the displayed position, its distance from the start and the reach v_max · Δt · (age + 1), all in the sim frame; logged after the frame's `[Terrain.Body]` |
+| `[Terrain.StartOwned] simId=… tick=… heldTicks=… distance=… reach=… expired=0\|1` | a client, once per held start, when the brawler is first counted where it is displayed: `heldTicks` since the hold began, `expired=1` when the age passed the start budget rather than the state coming within reach |
 | `[Warning][Anchor.Range] simId=… distance=… limit=… tick=…` | per outward crossing of the anchor range by a counted body (§12) |
 | `[Terrain.Horizon] lead=… inputDelay=… configuredLead=… configuredInputDelay=… tick=…` | a client, every 500 frames: the window's largest measures |
 | `[Terrain.StartLimit] aMax=… target=… G=… vMax=… tickSeconds=… span=…` | once, at creation, immediately after the guard line: the start budget A_max and what it is computed from (§5, §13); a companion line, because the guard line is og-simulation's |
@@ -393,7 +396,10 @@ each applied change.
   `OgbWorld.ARegisteredBrawlerIsForgottenOnlyOnceTheSnapshotDropsIt` (the forced order of §13: the roster leave a frame
   before the snapshot's absence gives no second first appearance and keeps the start until the absence; the two in one
   frame; an approved brawler not yet in the snapshot keeps its start; a brawler the gate never started appears without
-  one). Over UDP,
+  one) and `OgbWorld.AStartedBrawlerWhoseFirstDisplayedStateIsTheEmptySlotIsCountedAtItsStart` (task 83: `lc_coop_duel_2`'s
+  start and empty-slot state, held at the start, then counted where displayed once within reach, and latched; the reach's
+  edge on both sides; a hold that expires one tick past A_max; a start within reach of the origin; an id with no start,
+  and one whose start the snapshot's absence dropped). Over UDP,
   `OgbWorld.Session.AClientStartsItsOwnBrawlerAtTheAuthoritysPositionOnLoadedGround` runs the far spawn on 64-cell chunks
   with a second client that joins and leaves: one `[Terrain.Start]`, `[SimHost.ClientStart]` and `[Terrain.Registered]`
   for the client's own brawler, the start within 1 m of (400, 400), its age within the budget, the budget equal to
@@ -591,6 +597,34 @@ repository turns the switch on and supplies the gate.
   - **How it is checked:** `[Terrain.StartLimit]` logs A_max once, and `[Terrain.Registered]` logs each start's upper-bound
     age; tasks 20 and 58 check age + lineage per start from the logs. Nothing refuses on it (logged only, the lead's ruling
     R-Q4 on task 76).
+- **The first displayed state (task 83, G-23).** The display snapshot lists each brawler's live state
+  (`fillSimulationDisplaySnapshot` copies `getAllState()`), and in the frame a started brawler first appears that state
+  can be the sim origin, though its start put it at p_s.
+  - **The cause, in og-simulation (gate 58's F1).** The start writes the brawler's state but no slot of its correction
+    cache. If a resimulation runs in the step the start is applied in (another brawler's correction diverged),
+    `SimulationReconciliation::prepareResimAll` finds no slot of the new brawler at the anchor and leaves its state, and
+    `applyResimAll` then restores the slot at the cache's `getPredictionTick()`. With no slot written that is tick 0, and
+    `getCacheIndex(0)` finds slot 0, because the cache fills `m_tickBuffer` with 0; the slot's `SlotStateProvenance::Empty`
+    is the only mark of an unwritten slot, and `applyResimAll` does not read it. So the value-initialised state replaces
+    the start, and the step integrates it once: (0, −0.003, 0). Only a correction of that brawler takes its state off
+    that lineage. The client's simulation itself is wrong for those ticks, and its presenter shows the brawler at the
+    origin too (5 or 6 trace samples, about 80 ms, in gate 58's runs). This repository corrects only the policy's
+    input (the user's scope ruling of 2026-12-03), and the core cause is recorded for a follow-up.
+  - **Measured:** in gate 58's kept, dry and seen-failing runs, 15 of 485 first client counts of a started brawler read the
+    origin, and each followed a `[Resim.Apply] id=N tick=0 found=1` line for the same brawler in the same step; no other
+    first count did. The other 470 lay at most 0.017 m from their start, within v_max · Δt · age; so did all 36 in gate
+    21's and task 20's runs, none at the origin.
+  - **The rule** (`ClientStarts::place`, called before each count). A started brawler is counted at p_s until its
+    displayed state lies within v_max · Δt · (age + 1) of p_s, with age the snapshot's prediction tick minus the approved
+    state's tick; from then on it is counted where it is displayed. The true body is within v_max · Δt · age of p_s (the
+    disc argument above), so a state outside that reach is not on the start's lineage. The one tick more is a margin of
+    v_max · Δt (0.471 m) for a body moved other than by its velocity.
+    - Counted at p_s, the brawler is still counted from its registration (one `[Terrain.Body]` at its
+      `[Terrain.Registered]` tick), its start target is still released by that count (G-17), and the counted p_s holds
+      R_load around the start, which covers the true body's G-disc while age ≤ A_max.
+    - A hold ends when the age passes A_max, where the disc argument ends: the brawler is then counted where it is
+      displayed (`[Terrain.StartOwned] … expired=1`), so no hold outlives the budget.
+    - A start within v_max · Δt · (age + 1) of the origin counts the origin state, which is within the same bound.
 - **A brawler that moves while it waits.** Each frame's gate call moves the target to the newest held state, so the disc
   follows the authority's brawler. The disc shifts by at most v_max · Δt = 0.471 m per tick, so a new 64 m batch enters it
   at most once per about 136 ticks per axis, and the gate opens whenever producing and applying a batch takes under about
@@ -605,10 +639,11 @@ repository turns the switch on and supplies the gate.
   - **the roster's:** the gate's wait (from its first call, for `[Terrain.Start]`'s waited frames and seconds) and the
     batches logged by `[Warning][Terrain.StartUnder]`. `keepListed`, called after `adoptRoster`, drops them for ids the
     roster no longer lists, and `approve` ends the wait;
-  - **the snapshot's:** the start tick `approve` records and the set of ids seen in the display snapshot. `policyBodies`
+  - **the snapshot's:** the start `approve` records (its tick and position, and `place`'s hold since task 83) and the
+    set of ids seen in the display snapshot. `policyBodies`
     asks `appeared` for each id in the snapshot and logs `[Terrain.Registered]` at its first appearance, after an
     `OG_CHECK` that the gate recorded its start: every client brawler is started by the gate. `keepPresent` drops an id's
-    seen mark and start tick only once the display snapshot no longer lists it, never on the roster leave. The snapshot
+    seen mark and start only once the display snapshot no longer lists it, never on the roster leave. The snapshot
     can list an id until its unregister reaches the step thread, and a drop on the leave would meet the id again as a
     first appearance and abort the client.
   - **Why the check is not in the class:** `OgbWorldStream.h` is compiled into `og_brawler_capi`, where `OG_CHECK` is live

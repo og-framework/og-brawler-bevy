@@ -808,6 +808,7 @@ struct ogb_peer
 	double                                     worldStartSeconds = 0.0;
 	std::map<uint32_t, uint32_t>               backedSince;
 	uint32_t                                   startBudgetTicks = 0u;
+	ogbWorld::StartReach                       startReach;
 	ogbWorld::StartTargets                     startTargets;
 	ogbWorld::ClientStarts                     clientStarts;
 	uint32_t                                   horizonLead = 0u;
@@ -1026,7 +1027,7 @@ bool gateClientStart(ogb_peer& peer, uint32_t simId, const ogbCapi::Game::StateT
 	if (!ground.applied)
 		return false;
 	peer.startTargets.approve(simId, at);
-	peer.clientStarts.approve(simId, authorityTick);
+	peer.clientStarts.approve(simId, authorityTick, at);
 	const auto* const snapshot = peer.host->runtime().getDisplaySnapshot();
 	const uint32_t predictionTick = snapshot != nullptr ? snapshot->clock.predictionTick : 0u;
 	const uint32_t ageAtGate = predictionTick > authorityTick ? predictionTick - authorityTick : 0u;
@@ -1227,6 +1228,26 @@ void noteRegistered(ogb_peer& peer, uint32_t simId, uint32_t tick)
 		logWorldLine("[Warning][Terrain.StartBudget] simId=%u age=%u budget=%u", simId, age, peer.startBudgetTicks);
 }
 
+void notePlacement(uint32_t simId, const glm::vec3& displayed, const ogbWorld::Placement& placed, uint32_t tick)
+{
+	switch (placed.kind)
+	{
+	case ogbWorld::StartPlacement::FirstHeld:
+		logWorldLine("[Warning][Terrain.StartHeld] simId=%u tick=%u x=%.3f y=%.3f z=%.3f distance=%.3f reach=%.3f", simId, tick,
+			static_cast<double>(displayed.x), static_cast<double>(displayed.y), static_cast<double>(displayed.z), placed.distance,
+			placed.reach);
+		break;
+	case ogbWorld::StartPlacement::OwnedAfterHold:
+	case ogbWorld::StartPlacement::ExpiredHold:
+		logWorldLine("[Terrain.StartOwned] simId=%u tick=%u heldTicks=%u distance=%.3f reach=%.3f expired=%d", simId, tick,
+			placed.heldTicks, placed.distance, placed.reach, placed.kind == ogbWorld::StartPlacement::ExpiredHold ? 1 : 0);
+		break;
+	case ogbWorld::StartPlacement::Displayed:
+	case ogbWorld::StartPlacement::Held:
+		break;
+	}
+}
+
 std::vector<ogbWorld::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
 {
 	std::vector<ogbWorld::CountedBody> bodies;
@@ -1248,8 +1269,12 @@ std::vector<ogbWorld::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
 			const auto& entry = snapshot->entries[index];
 			present.insert(entry.simId);
 			noteRegistered(peer, entry.simId, snapshot->clock.predictionTick);
-			const glm::vec3 position = entry.vizState.getState().template get<brawlerMovementSimulation::State>().bodyState.position;
-			countBody(peer, counted, entry.simId, position, tick, bodies);
+			const glm::vec3 displayed = entry.vizState.getState().template get<brawlerMovementSimulation::State>().bodyState.position;
+			// ⛔G-23  docs/OgbCapi-guards.md
+			const ogbWorld::Placement placed =
+				peer.clientStarts.place(entry.simId, displayed, snapshot->clock.predictionTick, peer.startReach);
+			countBody(peer, counted, entry.simId, placed.position, tick, bodies);
+			notePlacement(entry.simId, displayed, placed, snapshot->clock.predictionTick);
 		}
 		peer.clientStarts.keepPresent([&present](uint32_t simId) { return present.contains(simId); });
 	}
@@ -1785,6 +1810,7 @@ ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* m
 		OG_CHECK(setup.config.teleportTargetRadiusMetres >= setup.guard.guardMetres,
 			"createPeer: the target radius is at least G, as staticStreamConfig derives it, so the start budget is not negative");
 		peer->startBudgetTicks = ogbWorld::startBudgetTicks(setup.guard, setup.config);
+		peer->startReach = ogbWorld::startReachOf(setup.guard, setup.config);
 		peer->streamedChanges.configure(streamedConfigOf(*manifest, peer->world->slotCount()));
 	}
 	const ognet::Role role = peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client;

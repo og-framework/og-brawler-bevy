@@ -4,6 +4,8 @@
 Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
 `cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so has `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`). Each has a tag at its site. Ids are never reused.
 
+<!-- lint-external-ref: lc_coop_full_1 -- a run's tag: gate 58's kept run, in the initiative's gate folder outside this tree -->
+
 ## G-01 — one `SimulatableOwnerTraits<SimulatableBrawler>` per program
 
 - **Site:** `cpp/capi/BrawlerBevyTraits.h`, the specialization.
@@ -104,7 +106,7 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
 - **Site:** `cpp/capi/OgbCapi.cpp`, `policyBodies`, the client branch that reads the display snapshot.
 - **Prohibition:** do not feed a client's terrain policy (`ogbWorld::Streamer::frame`) from the presenter's poses
   (`renderSink().poses()`), as the authority's branch does; take each brawler's root position from the display snapshot's
-  newest simulated state.
+  newest simulated state (counted at its start while G-23 holds it).
 - **Consequence:** rule R is about the simulation's bodies. A client's presenter shows each brawler a frame or more behind
   its simulation, and before task 76d it showed a newly registered brawler's origin placeholder for one frame after the
   simulation had taken the authority's state. Fed with that pose, the policy marks the chunk at the origin late (`[Terrain.Late]`), and the
@@ -283,6 +285,28 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   Shared before the joiner's first pose, and its frame check fails (task 57's seen-failing case (c)).
 - **What breaks if it moves:** `cameraForward` is written for the listed indices only, so the forward a Live player's
   controls stage is the view's exactly while it is listed.
+
+## G-23 — a client counts a started brawler at its start until its displayed state is within the start's reach
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `policyBodies`' client branch, the call of `ClientStarts::place` whose position
+  `countBody` counts.
+- **Prohibition:** do not count a client brawler at the display snapshot's root position in place of `place`'s position,
+  and do not latch a started brawler as its own before `place` finds its displayed state within v_max · Δt · (age + 1) of
+  its start, or its age past the start budget.
+- **Consequence:** the first state a client's display snapshot lists for a newly started brawler can be the sim origin:
+  og-simulation's `applyResimAll` restores the brawler's empty correction-cache slot when a resimulation runs in the step
+  its start is applied in (`OgbWorld-rationale.md` §13, "The first displayed state"). Counted there, the policy wants
+  the origin's chunk within G of a body, and when no player is near the origin the chunk is planned late. Measured
+  before this rule: gate 58's F1, one `[Terrain.Late] coord=467,467` on both clients of `lc_coop_duel_2` (task 11's
+  `late` check failed), and 15 first counts at the origin across gate 58's client logs.
+- **Seen failing:** `OgbWorld.AStartedBrawlerWhoseFirstDisplayedStateIsTheEmptySlotIsCountedAtItsStart` with `place`'s
+  ownership test forced true (the count before this rule): 13 of its 40 assertions fail, the first being that `lc_coop_duel_2`'s
+  empty-slot state (0, −0.003, 0), 189.600 m from the start, is counted where it is displayed. End to end, gate 58's
+  `origin-counts` check, gated since task 83, fails on both clients of `lc_coop_duel_2` and on `lc_coop_full_1`'s client4.
+- **What breaks if it moves:** `place` must run before `countBody` in the same frame, with the display snapshot's
+  prediction tick (the tick `[Terrain.Registered]` ages against). Called after it, the frame counts the displayed state;
+  called with the peer's policy tick on an authority's clock it would age the start wrongly. The hold's lines
+  (`notePlacement`) are logged after the count, so `[Terrain.Body]` still follows `[Terrain.Registered]` directly.
 
 ## §R — Retired ids
 
