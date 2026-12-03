@@ -8,12 +8,16 @@ use std::time::{Duration, Instant};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::GlobalAmbientLight;
 use bevy::prelude::*;
+use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::time::TimeSystems;
 use bevy::window::{PresentMode, WindowResolution};
+use bevy::winit::{UpdateMode, WinitSettings};
 use bevy_og_brawler::{BrawlerRenderPlugin, BrawlerVizPlugin, HostCameraLend, PeerStatus};
 
+use crate::args::{CapAt, RenderOptions};
 use crate::script::tick_at;
-use crate::{LOG_TARGET, ScriptRun, file_log};
+use crate::{LOG_TARGET, ScriptRun, anatomy, file_log};
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -22,6 +26,9 @@ const SKY_SRGB: [u8; 3] = [140, 180, 214];
 const SUN_LUX: f32 = 10_000.0;
 const SUN_DIRECTION: Vec3 = Vec3::new(-0.6, -0.45, -0.35);
 const AMBIENT_BRIGHTNESS: f32 = 250.0;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FrameCap;
 
 #[derive(Resource)]
 struct Screenshots {
@@ -38,7 +45,13 @@ pub(crate) struct FrameTimes {
     logged: bool,
 }
 
-pub(crate) fn install(app: &mut App, tag: &str, role: &str, screenshot_at: &[u32]) {
+pub(crate) fn install(
+    app: &mut App,
+    tag: &str,
+    role: &str,
+    screenshot_at: &[u32],
+    render: &RenderOptions,
+) {
     let dir = PathBuf::from("runs").join(tag).join("screenshots");
     if let Err(error) = fs::create_dir_all(&dir) {
         log::error!(target: LOG_TARGET, "[Standin.Screenshot] cannot create {}: {error}", dir.display());
@@ -47,32 +60,81 @@ pub(crate) fn install(app: &mut App, tag: &str, role: &str, screenshot_at: &[u32
     pending.sort_unstable();
     pending.dedup();
     let [r, g, b] = SKY_SRGB;
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+    log::info!(
+        target: LOG_TARGET,
+        "[Standin.Render] cap_at={:?} frame_latency={} pipelined={} anatomy={} present_mode=AutoVsync",
+        render.cap_at,
+        render
+            .frame_latency
+            .map_or_else(|| "bevy".to_owned(), |frames| frames.to_string()),
+        u8::from(render.pipelined),
+        u8::from(render.anatomy)
+    );
+    let plugins = DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: format!("og-brawler-bevy standin ({role})"),
             resolution: WindowResolution::new(WIDTH, HEIGHT).with_scale_factor_override(1.0),
             present_mode: PresentMode::AutoVsync,
+            desired_maximum_frame_latency: render.frame_latency,
             ..default()
         }),
         ..default()
-    }))
-    .add_plugins((BrawlerRenderPlugin, BrawlerVizPlugin))
-    .insert_resource(ClearColor(Color::srgb_u8(r, g, b)))
-    .insert_resource(GlobalAmbientLight {
-        color: Color::WHITE,
-        brightness: AMBIENT_BRIGHTNESS,
-        affects_lightmapped_meshes: true,
-    })
-    .insert_resource(Screenshots {
-        dir,
-        role: role.to_owned(),
-        pending,
-        keyed: 0,
-    })
-    .init_resource::<FrameTimes>()
-    .add_systems(Startup, spawn_view)
-    .add_systems(Update, (take_screenshots, note_frame_time))
-    .add_systems(Last, (log_frame_times, cap_frame_rate).chain());
+    });
+    if render.pipelined {
+        app.add_plugins(plugins);
+    } else {
+        app.add_plugins(plugins.disable::<PipelinedRenderingPlugin>());
+    }
+    app.add_plugins((BrawlerRenderPlugin, BrawlerVizPlugin))
+        .insert_resource(ClearColor(Color::srgb_u8(r, g, b)))
+        .insert_resource(GlobalAmbientLight {
+            color: Color::WHITE,
+            brightness: AMBIENT_BRIGHTNESS,
+            affects_lightmapped_meshes: true,
+        })
+        .insert_resource(Screenshots {
+            dir,
+            role: role.to_owned(),
+            pending,
+            keyed: 0,
+        })
+        .init_resource::<FrameTimes>()
+        .add_systems(Startup, spawn_view)
+        .add_systems(Update, (take_screenshots, note_frame_time));
+    match render.cap_at {
+        CapAt::First => {
+            app.add_systems(
+                First,
+                cap_frame_rate
+                    .in_set(FrameCap)
+                    .before(TimeSystems)
+                    .before(crate::run_script),
+            )
+            .add_systems(Last, log_frame_times);
+        }
+        CapAt::Last => {
+            app.add_systems(
+                Last,
+                (log_frame_times, cap_frame_rate.in_set(FrameCap)).chain(),
+            );
+        }
+        CapAt::Loop => {
+            let every_frame = UpdateMode::Reactive {
+                wait: FRAME_CAP,
+                react_to_device_events: false,
+                react_to_user_events: false,
+                react_to_window_events: false,
+            };
+            app.insert_resource(WinitSettings {
+                focused_mode: every_frame,
+                unfocused_mode: every_frame,
+            })
+            .add_systems(Last, log_frame_times);
+        }
+    }
+    if render.anatomy {
+        anatomy::install(app, render.cap_at);
+    }
 }
 
 fn spawn_view(mut commands: Commands) {

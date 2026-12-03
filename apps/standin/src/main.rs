@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/Standin-rationale.md
 
+mod anatomy;
 mod args;
 mod delayed;
 mod devices;
@@ -544,7 +545,13 @@ fn main() -> ExitCode {
 
     let mut app = App::new();
     if args.windowed {
-        windowed::install(&mut app, &args.tag, &args.role, &args.screenshot_at);
+        windowed::install(
+            &mut app,
+            &args.tag,
+            &args.role,
+            &args.screenshot_at,
+            &args.render,
+        );
     } else {
         app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(FRAME)));
     }

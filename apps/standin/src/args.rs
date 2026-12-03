@@ -2,19 +2,25 @@
 // docs/Standin-rationale.md
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
 pub const USAGE: &str = "usage:
   standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
           [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
-  standin --client --connect <A:P> [--headless | --screenshot-at <TICK>...] [--devices] [--bind <A>] [--tag <T>]
-          [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>]
-          [FLOOR | TERRAIN]
+  standin --client --connect <A:P> [--headless | --screenshot-at <TICK>... RENDER] [--devices] [--bind <A>]
+          [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>] [--ready-timeout <S>]
+          [--max-players <1..8>] [FLOOR | TERRAIN]
            (without --headless the client opens a 1280x720 window, VSync, at most 60 fps; F12 saves a screenshot,
            and each --screenshot-at saves one at that script tick, both under runs/<T>/screenshots; --devices drives
            the local players by the keyboard, the mouse and the gamepads, and lets the script's key, mouse, cursor
            and look commands write synthetic device events)
+  RENDER:  [--cap-at first|last|loop] [--frame-latency bevy|1|2|3] [--pipelined on|off] [--anatomy]
+           (the windowed client's frame: where the 60 fps cap waits, in First, in Last or in the event loop before
+           the input is pumped, default loop; the swap chain's maximum frame latency, default 1 (bevy leaves
+           Bevy's own, 2); Bevy's pipelined rendering, default off; --anatomy logs one [Standin.Anatomy] line per frame when the
+           app exits)
   FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]
            (the flat box floor; default half extents 15,0.5,15 at 0,-0.5,0)
   TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
@@ -44,6 +50,34 @@ pub const MAX_SCREENSHOTS: usize = 32;
 
 /// `--grid-k`'s range: the ABI's `OGB_MAX_GRID_K`.
 pub const MAX_GRID_K: u32 = 16;
+
+pub const MAX_FRAME_LATENCY: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapAt {
+    First,
+    Last,
+    Loop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderOptions {
+    pub cap_at: CapAt,
+    pub frame_latency: Option<NonZeroU32>,
+    pub pipelined: bool,
+    pub anatomy: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> RenderOptions {
+        RenderOptions {
+            cap_at: CapAt::Loop,
+            frame_latency: NonZeroU32::new(1),
+            pipelined: false,
+            anatomy: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -77,6 +111,7 @@ pub struct Args {
     pub windowed: bool,
     pub screenshot_at: Vec<u32>,
     pub devices: bool,
+    pub render: RenderOptions,
 }
 
 impl Args {
@@ -93,6 +128,7 @@ impl Args {
         let mut headless = false;
         let mut port = None;
         let mut connect = None;
+        let mut render_flags: Vec<String> = Vec::new();
         let mut args = Args {
             mode: Mode::Info,
             bind: Ipv4Addr::LOCALHOST,
@@ -117,6 +153,7 @@ impl Args {
             windowed: false,
             screenshot_at: Vec::new(),
             devices: false,
+            render: RenderOptions::default(),
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -125,6 +162,46 @@ impl Args {
                 "--client" => client = true,
                 "--headless" => headless = true,
                 "--devices" => args.devices = true,
+                "--cap-at" => {
+                    args.render.cap_at = match value()?.as_str() {
+                        "first" => CapAt::First,
+                        "last" => CapAt::Last,
+                        "loop" => CapAt::Loop,
+                        other => return Err(format!("--cap-at {other}: not first, last or loop")),
+                    };
+                    render_flags.push(word.clone());
+                }
+                "--frame-latency" => {
+                    let text = value()?;
+                    args.render.frame_latency = if text == "bevy" {
+                        None
+                    } else {
+                        Some(
+                            text.parse::<u32>()
+                                .ok()
+                                .filter(|frames| (1..=MAX_FRAME_LATENCY).contains(frames))
+                                .and_then(NonZeroU32::new)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "--frame-latency {text}: not bevy or a count in 1..{MAX_FRAME_LATENCY}"
+                                    )
+                                })?,
+                        )
+                    };
+                    render_flags.push(word.clone());
+                }
+                "--pipelined" => {
+                    args.render.pipelined = match value()?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--pipelined {other}: not on or off")),
+                    };
+                    render_flags.push(word.clone());
+                }
+                "--anatomy" => {
+                    args.render.anatomy = true;
+                    render_flags.push(word.clone());
+                }
                 "--screenshot-at" => {
                     let text = value()?;
                     let tick: u32 = text
@@ -258,6 +335,9 @@ impl Args {
                 if port.is_some() || connect.is_some() {
                     return Err("--port and --connect need --server or --client".to_owned());
                 }
+                if let Some(flag) = render_flags.first() {
+                    return Err(format!("{flag} is a windowed client argument"));
+                }
                 Mode::Info
             }
             (true, true) => return Err("--server and --client exclude each other".to_owned()),
@@ -272,6 +352,9 @@ impl Args {
                     return Err(
                         "--devices is a client argument: the server has no local player".to_owned(),
                     );
+                }
+                if let Some(flag) = render_flags.first() {
+                    return Err(format!("{flag} is a windowed client argument"));
                 }
                 Mode::Server {
                     port: port.ok_or("--server needs --port")?,
@@ -291,6 +374,9 @@ impl Args {
                 }
                 if headless && !args.screenshot_at.is_empty() {
                     return Err("--screenshot-at needs the window: drop --headless".to_owned());
+                }
+                if let Some(flag) = render_flags.first().filter(|_| headless) {
+                    return Err(format!("{flag} needs the window: drop --headless"));
                 }
                 args.windowed = !headless;
                 Mode::Client {
@@ -467,6 +553,125 @@ mod tests {
         assert!(!server.devices && !headless.devices);
         let devices = parse(&["--client", "--connect", "127.0.0.1:7001", "--devices"]).unwrap();
         assert!(devices.devices && devices.windowed);
+    }
+
+    #[test]
+    fn the_render_switches_parse_on_the_windowed_client_only() {
+        let client = ["--client", "--connect", "127.0.0.1:7001"];
+        let plain = parse(&client).unwrap();
+        assert_eq!(plain.render, RenderOptions::default());
+        assert_eq!(
+            RenderOptions::default(),
+            RenderOptions {
+                cap_at: CapAt::Loop,
+                frame_latency: NonZeroU32::new(1),
+                pipelined: false,
+                anatomy: false,
+            }
+        );
+        let mut words = client.to_vec();
+        words.extend([
+            "--cap-at",
+            "first",
+            "--frame-latency",
+            "1",
+            "--pipelined",
+            "off",
+            "--anatomy",
+        ]);
+        let all = parse(&words).unwrap();
+        assert_eq!(
+            all.render,
+            RenderOptions {
+                cap_at: CapAt::First,
+                frame_latency: NonZeroU32::new(1),
+                pipelined: false,
+                anatomy: true,
+            }
+        );
+        let mut words = client.to_vec();
+        words.extend([
+            "--cap-at",
+            "loop",
+            "--frame-latency",
+            "1",
+            "--pipelined",
+            "off",
+        ]);
+        assert_eq!(parse(&words).unwrap().render, RenderOptions::default());
+        let mut words = client.to_vec();
+        words.extend([
+            "--cap-at",
+            "last",
+            "--frame-latency",
+            "bevy",
+            "--pipelined",
+            "on",
+        ]);
+        let today = parse(&words).unwrap().render;
+        assert_eq!(
+            (today.cap_at, today.frame_latency, today.pipelined),
+            (CapAt::Last, None, true)
+        );
+        for frames in ["2", "3"] {
+            let mut words = client.to_vec();
+            words.extend(["--frame-latency", frames]);
+            assert_eq!(
+                parse(&words).unwrap().render.frame_latency,
+                NonZeroU32::new(frames.parse().unwrap())
+            );
+        }
+        for (flag, value, reason) in [
+            (
+                "--cap-at",
+                "middle",
+                "--cap-at middle: not first, last or loop",
+            ),
+            (
+                "--frame-latency",
+                "0",
+                "--frame-latency 0: not bevy or a count in 1..3",
+            ),
+            (
+                "--frame-latency",
+                "4",
+                "--frame-latency 4: not bevy or a count in 1..3",
+            ),
+            (
+                "--frame-latency",
+                "x",
+                "--frame-latency x: not bevy or a count in 1..3",
+            ),
+            ("--pipelined", "yes", "--pipelined yes: not on or off"),
+        ] {
+            let mut words = client.to_vec();
+            words.extend([flag, value]);
+            assert_eq!(parse(&words).unwrap_err(), reason);
+        }
+        for flag in [
+            &["--cap-at", "first"][..],
+            &["--frame-latency", "1"],
+            &["--pipelined", "off"],
+            &["--anatomy"],
+        ] {
+            let mut words = vec!["--server", "--port", "7001"];
+            words.extend(flag);
+            assert_eq!(
+                parse(&words).unwrap_err(),
+                format!("{} is a windowed client argument", flag[0])
+            );
+            let mut words = client.to_vec();
+            words.push("--headless");
+            words.extend(flag);
+            assert_eq!(
+                parse(&words).unwrap_err(),
+                format!("{} needs the window: drop --headless", flag[0])
+            );
+            assert_eq!(
+                parse(flag).unwrap_err(),
+                format!("{} is a windowed client argument", flag[0])
+            );
+        }
     }
 
     #[test]

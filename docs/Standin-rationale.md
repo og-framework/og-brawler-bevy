@@ -5,7 +5,7 @@
 <!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
 <!-- lint-external-ref: vec_map -- a crates.io package gilrs depends on, listed in Cargo.lock, not a name of this tree -->
 
-For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9): the stand-in host. One process is one peer (design D4): an
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13): the stand-in host. One process is one peer (design D4): an
 authority (`--server`) or a client (`--client`), each a Bevy app of `bevy_og_brawler`'s plugin (`BevyOgBrawler-rationale.md`)
 and either `MinimalPlugins` (headless) or, for a client without `--headless`, Bevy's `DefaultPlugins` and a window (§9). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
@@ -216,8 +216,10 @@ Code 2 and a refused config end the process before the app is built. Every later
 
 A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms run loop:
 - **`DefaultPlugins`** with one 1280×720 window (scale factor forced to 1, so the window and its screenshots are 1280×720
-  on a scaled desktop too), `PresentMode::AutoVsync`, titled with the role. `Last` ends with a sleep that keeps each frame
-  at least 16.67 ms, a 60 fps cap on a display faster than 60 Hz.
+  on a scaled desktop too), `PresentMode::AutoVsync`, titled with the role, and a 60 fps cap on a display faster than
+  60 Hz. Where the cap waits, the swap chain's frame latency and Bevy's pipelined rendering are the render switches
+  (§13); by default the cap waits in Bevy's event loop, the swap chain holds at most one frame and rendering is not
+  pipelined.
 - **`BrawlerRenderPlugin`** (`BevyOgBrawler-rationale.md` §11): the brawlers and the terrain chunks.
 - **The view:** a `Camera3d` (ACES-fitted tonemapping) named in `HostCameraLend`, so the plugin's camera (og-brawler's director, Solo or Shared) places it
   (`BevyOgBrawler-rationale.md` §11); a directional light of 10 000 lux without shadow maps, an ambient light of 250, and
@@ -228,7 +230,8 @@ A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms ru
   logs `[Standin.Screenshot] tick= path=`. A tick the window reaches late is taken late, and the line names the tick it was
   taken at.
 - **Frame times:** from the session's start, the time between `Update` passes. When the app exits, `Last` logs
-  `[Standin.FrameTime] frames= p50= p99= max=` in milliseconds (nearest-rank percentiles).
+  `[Standin.FrameTime] frames= p50= p99= max=` in milliseconds (nearest-rank percentiles). At start it logs the render
+  switches (§13): `[Standin.Render] cap_at=… frame_latency=… pipelined=… anatomy=… present_mode=AutoVsync`.
 
 The scenario harness still runs headless clients only (`tools/scenario/run.py` passes `--headless`). Task 16's windowed
 run (a server and one windowed client on the terrain walk's script, `Scenario-rationale.md`) used a launcher of its own
@@ -300,3 +303,72 @@ guard, hold S and tap the right button for a projectile) logged `[OgBevy.Viz] fr
   cannot drift from the ABI's; K = 16 changes the world identity, K = 8 does not), and
   `the_grid_k_flag_reaches_the_peer_config` (`--grid-k` through `Args::parse` and `peer_config` reaches the world
   config, 8 without the flag; it fails if the call drops `args.grid_k`).
+
+## 13. The render switches (task 78b)
+
+<!-- lint-external-ref: PipelinedRenderingPlugin -- Bevy 0.19.1's pipelined rendering plugin (bevy_render), not a name of this tree -->
+<!-- lint-external-ref: WinitSettings -- Bevy 0.19.1's winit update settings resource (bevy_winit), not a name of this tree -->
+<!-- lint-external-ref: UpdateMode::Reactive -- a variant of Bevy 0.19.1's UpdateMode (bevy_winit), not a name of this tree -->
+<!-- lint-external-ref: desired_maximum_frame_latency -- a field of Bevy 0.19.1's Window (bevy_window), not a name of this tree -->
+<!-- lint-external-ref: QueryPerformanceCounter -- a Win32 function (kernel32), not a name of this tree -->
+<!-- lint-external-ref: render_system -- Bevy 0.19.1's render system (bevy_render renderer), not a name of this tree -->
+<!-- lint-external-ref: TimeSystems -- Bevy 0.19.1's time system set (bevy_time), not a name of this tree -->
+
+The windowed client's frame, from the key to the screen. Four switches, windowed clients only (a server, the info mode
+and a `--headless` client refuse each of them, exit 2):
+
+| Switch | Values | Default | What it changes |
+|---|---|---|---|
+| `--cap-at` | `first`, `last`, `loop` | `loop` | where the 60 fps cap waits |
+| `--frame-latency` | `bevy`, `1`, `2`, `3` | `1` | the window's `desired_maximum_frame_latency`: `bevy` leaves it unset (Bevy's own, 2) |
+| `--pipelined` | `on`, `off` | `off` | Bevy's `PipelinedRenderingPlugin`: `off` disables it in `DefaultPlugins` |
+| `--anatomy` | flag | off | logs one `[Standin.Anatomy]` line per frame when the app exits |
+
+**The cap.**
+- `last` (task 16's cap, the default before 78b): the last system of `Last` sleeps until 16.67 ms after its previous wake.
+  The sleep sits between the frame's pose write and Bevy's extraction, so it adds a frame to everything the frame shows.
+- `first`: the same sleep, first in `First` (before `TimeSystems` and the script step). It sits between winit's pump and
+  the input read, so the input waits instead; the latency does not change.
+- `loop`: no sleep system. The stand-in inserts `WinitSettings` with `UpdateMode::Reactive` and a 16.67 ms wait for both
+  focused and unfocused windows, reacting to no event. Bevy's winit loop waits in the event loop, where key messages
+  arrive, and starts each update on a 16.67 ms schedule (a late update starts at once and the schedule restarts from it,
+  so it never runs above 60 fps). The input is pumped right before the update that reads it.
+
+**Pipelined rendering** renders frame N on the render thread while the main thread runs frame N+1, so a frame's present
+comes a frame after its update. `off` renders and presents in the same update.
+
+**The maximum frame latency** is how many presented frames the swap chain may queue before a present waits. With the
+event-loop cap, the update clock (16.6667 ms) and this display's refresh (16.6672 ms) are nearly equal, and the updates
+gain on the display by about 2 ms a minute. With 2 the queue fills: a ten-minute run's present-to-screen time climbed
+from 22 to 32 ms in five minutes and stayed there. With 1 the queue holds at most one frame and the time stays at or
+below 16 ms; once that frame is queued, the render waits for the vblank on the main thread, and the window's input
+waits with it.
+
+**The defaults are `loop`, `1`, `off`.** Task 78b measured every switch alone and the combinations on the stand-in at
+1280×720, VSync, 60 fps (input to display per scripted key; the report of its latency gate is in the initiative
+workspace). Against task 16's `last`, `bevy`, `on` (about 40 ms at p50 and 60 ms at p99), these cut the input to
+display of the key's own frame to about 24 ms (p99 32 ms) in every 40 s run, and to 29 ms (p99 45 ms) over ten
+minutes. Only the event-loop cap keeps the display from showing a frame twice: the sleep caps run at about 17.0 ms a
+frame against the 60 Hz display, which then shows a frame for two refreshes about once a second. `loop` with `bevy`
+and `off` is faster at first (15 ms at p50 in a 40 s run) but its queue fills within minutes (42 ms at p50, 57 ms at
+p99 over ten minutes), so it is not the default.
+
+**The anatomy** (`anatomy.rs`, `--anatomy`) stamps each frame on the performance counter (`QueryPerformanceCounter`, the
+clock PresentMon and the win32k trace use; elsewhere a monotonic clock):
+- in the main world: the frame's start (first in `First`), the cap's start and end (around the sleep; both in `Last`
+  with no sleep under `loop`), the input read (after Bevy's `InputSystems`, before og-brawler's controls) with the frame's
+  key edges, `ogb_peer_frame`'s return with the prediction tick, the pose write (after og-brawler's `Present` set) with
+  local player 0's root, and the end of the frame (`Last`) with its rendered model position;
+- in the render world, through the frame's number extracted with it: the extraction, the start of Bevy's
+  `render_system`, and its return (after the present).
+
+When the app exits it logs `[Standin.Anatomy] qpc_frequency=… frames=… rendered=… cap_at=…`, then one line per frame:
+`frame= first= cap_begin= cap_end= input= keys= peer_frame= tick= pose= root=x,y,z last= model=x,y,z extract= render=
+presented=` (counter ticks; `-` where a stamp is missing), and once, at the first render, `[Standin.Anatomy]
+adapter="…" backend=…`. A frame's present is the one that starts between its `render` and `presented` stamps, so a gate
+can pair each key with the present that carried the frame that read it.
+
+**The checks:** `args.rs`'s `the_render_switches_parse_on_the_windowed_client_only` (each value, the defaults, every
+malformed value refused with its reason, each switch refused on a server and on a `--headless` client). Its default
+case fails if a default changes (seen failing in task 78b with `pipelined` back on). `last`, `bevy`, `on` still give
+task 16's frame.
