@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # docs/Scenario-rationale.md
 
+import math
+
 TICKS_PER_SECOND = 60.0
 WARMUP_SECONDS = 2.0
 GIVE_UP_SECONDS = 30.0
@@ -19,15 +21,38 @@ CAPSULE_HALF_HEIGHT = 0.96
 CAPSULE_RADIUS = 0.42
 
 STAND_TICKS = 300
-LEGS = (
-    (STAND_TICKS, (1.0, 0.0), 600),
-    (STAND_TICKS + 600, (0.0, 1.0), 600),
-    (STAND_TICKS + 1200, (-0.7071, -0.7071), 900),
-    (STAND_TICKS + 2100, (1.0, 0.0), 5400),
-)
+LAST_LEG_TICKS = 5400
+
+
+def legs_of(last_leg_ticks):
+    return (
+        (STAND_TICKS, (1.0, 0.0), 600),
+        (STAND_TICKS + 600, (0.0, 1.0), 600),
+        (STAND_TICKS + 1200, (-0.7071, -0.7071), 900),
+        (STAND_TICKS + 2100, (1.0, 0.0), last_leg_ticks),
+    )
+
+
+LEGS = legs_of(LAST_LEG_TICKS)
 WALK_END_TICK = LEGS[-1][0] + LEGS[-1][2]
 SCRIPT_TICKS = WALK_END_TICK + STAND_TICKS
 SERVER_QUIT_TICK = SCRIPT_TICKS + 120
+
+
+def last_leg_ticks_of(seconds):
+    ticks = seconds * TICKS_PER_SECOND
+    if not math.isfinite(ticks) or ticks < 1.0 or ticks != round(ticks):
+        raise ValueError("%g s: the last leg is a positive whole number of %g Hz ticks" % (seconds, TICKS_PER_SECOND))
+    return int(round(ticks))
+
+
+def set_last_leg_seconds(seconds):
+    global LAST_LEG_TICKS, LEGS, WALK_END_TICK, SCRIPT_TICKS, SERVER_QUIT_TICK
+    LAST_LEG_TICKS = last_leg_ticks_of(seconds)
+    LEGS = legs_of(LAST_LEG_TICKS)
+    WALK_END_TICK = LEGS[-1][0] + LEGS[-1][2]
+    SCRIPT_TICKS = WALK_END_TICK + STAND_TICKS
+    SERVER_QUIT_TICK = SCRIPT_TICKS + 120
 
 
 def seconds_of(tick):

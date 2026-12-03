@@ -263,6 +263,19 @@ fn a_client_joins_an_authority_and_drives_its_brawler() {
         frame_for(&mut client, FRAME);
     }
     let end = own_pose(&client).expect("an applied pose");
+    let list = client.draw_list().unwrap();
+    assert!(list.frame > 0 && list.brawler_count >= 1, "{list:?}");
+    assert!(
+        !list.lines.is_empty() && !list.commands.is_empty(),
+        "{list:?}"
+    );
+    assert_eq!(list.overflow_total, 0);
+    assert!(
+        list.commands
+            .iter()
+            .all(|command| og_brawler::VizOp::from_raw(command.op).is_some())
+    );
+    assert!(list.commands.iter().any(|command| command.owner == own));
 
     let brawlers = client.brawlers().unwrap();
     let mine = brawlers

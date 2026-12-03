@@ -2,10 +2,11 @@
 # bevy_og_brawler — rationale
 
 For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55;
-streamed terrain, task 11, §10): the
+streamed terrain, task 11, §10; drawing and the solo camera, task 16, §11; the visualization, task 19, §13): the
 Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
-`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. One guard, `BevyOgBrawler-guards.md` G-01: an entity's tags are
-its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
+`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Four guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
+are its spawn's (§9); G-02, a brawler moves by its `Transform`, never by its mesh (§11); G-03 and G-04, the devices'
+move keys and cursor (§12). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
 
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
 <!-- lint-external-ref: NonSendMut -- Bevy's mutable non-Send resource parameter (bevy_ecs), not a file of this tree -->
@@ -14,6 +15,9 @@ its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera
 <!-- lint-external-ref: Plugin::build -- the method of Bevy's Plugin trait (bevy_app) that OgBrawlerPlugin implements -->
 <!-- lint-external-ref: FixedUpdate -- Bevy's fixed-timestep schedule (bevy_app), not a file of this tree -->
 <!-- lint-external-ref: DefaultPlugins -- Bevy's default plugin group (bevy_internal), not a file of this tree -->
+<!-- lint-external-ref: TakeHighestAbsoluteValue -- Unreal Engine's Enhanced Input accumulation behaviour (InputAction.h), not a name of this tree -->
+<!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
+<!-- lint-external-ref: IsInputKeyDown -- Unreal Engine's APlayerController method, not a name of this tree -->
 <!-- lint-external-ref: PerspectiveProjection::fov -- a field of Bevy's perspective projection (bevy_camera) -->
 <!-- lint-external-ref: PerspectiveProjection::update -- a method of Bevy's perspective projection (bevy_camera) -->
 <!-- lint-external-ref: TransformSystems::Propagate -- Bevy's transform-propagation system set (bevy_transform) -->
@@ -26,6 +30,11 @@ its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera
 <!-- lint-external-ref: bevy_asset -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
 <!-- lint-external-ref: bevy_image -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
 <!-- lint-external-ref: bevy_mesh -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: bevy_pbr -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock) and the bevy feature that builds it, not a crate of this tree -->
+<!-- lint-external-ref: bevy_winit -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock) and the bevy feature that builds it, not a crate of this tree -->
+<!-- lint-external-ref: bevy_render -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock) and the bevy feature that builds it, not a crate of this tree -->
+<!-- lint-external-ref: bevy_core_pipeline -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock) and the bevy feature that builds it, not a crate of this tree -->
+<!-- lint-external-ref: PerspectiveProjection::aspect_ratio -- a field of Bevy's perspective projection (bevy_camera) -->
 <!-- lint-external-ref: bevy_window -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
 <!-- lint-external-ref: bevy_color -- a crate of Bevy 0.19.1 from crates.io (Cargo.lock), not a crate of this tree -->
 <!-- lint-external-ref: multi_threaded -- a Cargo feature of the bevy crate, enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
@@ -46,6 +55,16 @@ its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera
   `bevy_mesh`, `bevy_window`, `bevy_color`, `image` and `wgpu-types`. Every new package is under permissive terms: MIT,
   Apache-2.0, Zlib, MIT-0, BSD-2-Clause, BSD-3-Clause, CC0-1.0 or Unlicense, alone or as a choice. Task 16's windowed
   stand-in (`DefaultPlugins`) builds them anyway.
+- **Task 16's features:** the plugin adds `bevy_asset`, `bevy_mesh` and `bevy_pbr` for `BrawlerRenderPlugin` (§11): the
+  body and terrain meshes, `StandardMaterial` and the checker `Image`. A host that draws already builds them. The windowed
+  stand-in adds `bevy_winit`, `bevy_window`, `bevy_render`, `bevy_core_pipeline` and `png` (the screenshots,
+  `Standin-rationale.md` §9). Cargo.lock gained 73 packages; their licences are MIT, Apache-2.0, Zlib or 0BSD, alone or as
+  a choice, Apache-2.0 WITH LLVM-exception as a choice beside MIT, and `dpi`'s Apache-2.0 AND MIT.
+- **Task 17b's features:** `keyboard`, `mouse` and `gamepad`, bevy_input's features for `ButtonInput<KeyCode>`,
+  `ButtonInput<MouseButton>`, `AccumulatedMouseMotion` and `Gamepad` (§12). They add no package. Real gamepads need
+  gilrs, which Bevy's `bevy_gilrs` feature brings; the crate stays without it, so the host app decides (the lead's ruling
+  on task 17b). `DeviceControlsPlugin` reads whatever `Gamepad` entities exist, none without gilrs, and the keyboard and
+  the mouse work either way. The stand-in enables it (`Standin-rationale.md` §10).
 - `apps/standin` pins the same `=0.19.1` and adds `multi_threaded`. Two different exact pins of one semver-compatible
   line cannot resolve, so a drift between the two files is a `cargo` resolution error, not a silent second copy.
 - `log` 0.4.35 (MIT OR Apache-2.0) carries the plugin's own lines (§5).
@@ -68,14 +87,16 @@ its spawn's (§9). The frame-thread rule is the compiler's (§2), and the camera
 
 | Set | Schedule | System | What it does |
 |---|---|---|---|
-| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | Sends this frame's `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave` messages, joins first (§9). While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`, and on a client `local_players()` into `LocalPlayers`. |
+| `OgBrawlerSystems::Controls` | `PreUpdate`, after Bevy's `InputSystems`, before `Frame` | `read_devices` (`DeviceControlsPlugin` only) | Reads the keyboard, the mouse and the gamepads into `LocalControls` (§12). |
+| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | Sends this frame's `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave` messages, joins first (§9). While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`, then each `Some` entry of `LocalControls` with `set_controls`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`, and on a client `local_players()` into `LocalPlayers`. |
+| `OgBrawlerSystems::Camera` | `PreUpdate`, after `Frame`, before `Lend` | `drive_camera` | On a started client with `HostCameraLend` naming a perspective camera: sends `BrawlerCameraSettings` when it changed, then asks the peer for local player 0's solo camera at the camera's aspect, keeps it in `BrawlerCameraView` and writes it into `LentCameraPose` (§11). |
 | `OgBrawlerSystems::Lend` | `PreUpdate`, after `Frame` | `lend_host_camera` | While the session runs and the host names a perspective camera: writes `LentCameraPose` into its transform and fov, and writes `SessionEntered` and `SessionLeft` (§8). |
 | `OgBrawlerSystems::Present` | `Update` | `present_brawlers` | Once started: `brawlers_into`; despawns the entity of every sim id that left, spawns one entity per new brawler with `Brawler`, a default `BrawlerPose` and, for a local one, `LocalBrawler`; then `poses_into` and writes each pose into its entity's `BrawlerPose`. |
 | `OgBrawlerSystems::Stop` | `Last` | `stop_on_exit` | On any `AppExit` message, if the peer is opened or started: reads the counters, `stop()`, logs the stop line. |
 
 - **Order in one frame:** an app writes `LocalScriptedInputs` in `First` (or in `PreUpdate` before `Frame`), the peer
   frames in `PreUpdate`, the lent camera pose is written right after it (§8), the entities and poses are current in
-  `Update` after `Present`, and a stop requested in any schedule of the frame happens in `Last`, before
+  `Update` after `Present` (with each brawler's `BrawlerPoseFrame`), and a stop requested in any schedule of the frame happens in `Last`, before
   `ScheduleRunnerPlugin` checks `should_exit`. This is design D3's schedule; Bevy's `FixedUpdate` is not used, because
   the tick driver owns the 60 Hz step.
 - **New sim ids** are spawned in the order `ogb_peer_brawlers` lists them; an id is never reused by the authority
@@ -123,10 +144,11 @@ checks key on these:
 ## 6. What version 0 leaves for later tasks
 
 - **Input:** only scripted input (`LocalScriptedInputs`, indexed by local player, `MAX_LOCAL_PLAYERS` = 4; since task 54
-  the C ABI takes indices 0 to 3 and drops, and counts, an index whose local player is not live). Task 17 adds the controls path (`ogb_peer_set_controls`) beside it.
-- **Presentation:** `BrawlerPose` holds the f32 local position, the rotation and the f64 world position. Task 16 maps it
-  to a `Transform` and a model; the world position is local + the anchor (`Peer::anchor`), added in f64 by the C ABI
-  (`OgbWorld-rationale.md` §12).
+  the C ABI takes indices 0 to 3 and drops, and counts, an index whose local player is not live). Task 17b adds the
+  controls path (`LocalControls`, `ogb_peer_set_controls`) beside it (§12).
+- **Presentation:** `BrawlerPose` holds the f32 local position, the rotation and the f64 world position; the world
+  position is local + the anchor (`Peer::anchor`), added in f64 by the C ABI (`OgbWorld-rationale.md` §12). Since task 16
+  `BrawlerPoseFrame` holds og-brawler's pose frame, and `BrawlerRenderPlugin` draws it (§11).
 - **Co-op:** task 55 added the local-player set, the entity marks and the two request messages (§9). The keys that
   send the messages, the device rule, the camera's local set and the notice resource are task 57's.
 - **Resim and correction counters:** the C ABI v0 has none (task 4's A5); the scenario reads them from the logs.
@@ -280,7 +302,8 @@ ends. This part is generic: Backlog task 24 wires it to one host, and task 48's 
 | `CameraLendPlugin` | plugin | adds the above and the `Lend` system once; `OgBrawlerPlugin` installs the same, so a host may add `CameraLendPlugin` before it, after it, or alone (with a `PeerStatus` of its own) |
 
 - **The fixed test pose:** the eye at (0, 8, 12) looking at (0, 1, 0) with Bevy's up axis, a vertical fov of π/4 (Bevy's
-  own default fov). It is a placeholder until task 48.
+  own default fov). Since task 16, a client's `Camera` set overwrites it with the solo camera once the peer presents the
+  local brawler (§11); until then, and on the authority, the lend writes this pose. Task 48's director replaces it.
 - **When the camera is lent:** `PeerStatus::started()` is true, and `HostCameraLend` names an entity with a `Transform`
   and a `Projection::Perspective`. The lend ends in the first `Lend` pass where any of these no longer holds: the session
   stopped (the `AppExit` stop in `Last`, so `SessionLeft` comes in the next frame's `PreUpdate`, if the app runs one), the
@@ -382,3 +405,128 @@ and for that frame it is listed with `is_local=0`. Task 54's review flagged this
 - **Tests** (`src/terrain.rs`, a fake peer door over `FlatTerrain`): a wanted chunk is requested once and offered when
   ready, and requested again once released; a chunk refused with `NotWanted` is requestable again; a refused offer and a
   refused rectangle are the system's errors. The terrain_walk scenario drives it end to end (`Scenario-rationale.md` §8).
+
+## 11. Drawing and the solo camera (task 16)
+
+**The camera (`src/camera.rs`).** The plugin still never spawns a camera (§8): the host spawns its `Camera3d` and names it
+in `HostCameraLend`. `drive_camera`, in `OgBrawlerSystems::Camera` (between `Frame` and `Lend`), runs on a started client
+and asks the peer for local player 0's camera at the named camera's `PerspectiveProjection::aspect_ratio`. The C ABI
+runs Unreal's camera behaviour on the frame thread (`OgbCamera-rationale.md`) and returns the eye, its rotation and the
+vertical fov; `drive_camera` writes them into `LentCameraPose`, which the lend applies in the same `PreUpdate`.
+- **`BrawlerCameraSettings`** (resource, default `CameraSettings::default()`): a change reaches the peer before its next
+  camera and reseeds it. **`BrawlerCameraView`** (resource): the view solved this frame (`None` until the brawler is
+  presented) and the aspect it was solved at.
+- **Solo only:** local player 0. The shared camera of local co-op is task 57's.
+- **The fov:** Bevy's `fov` is vertical, Unreal's `FieldOfView` horizontal; the C ABI converts (`OgbCamera-rationale.md`
+  §3). The test `at_sixteen_by_nine_the_lent_frustums_horizontal_angle_is_unreals_field_of_view` (`tests/camera.rs`)
+  reads the lent camera's clip matrix at 16:9 and finds its horizontal angle within 0.01° of Unreal's 65.81°.
+  **Seen failing:** with the C ABI writing the horizontal angle as the vertical one, the frustum spans 98.00°.
+
+**Drawing (`src/render.rs`, `BrawlerRenderPlugin`).** A host adds it beside `OgBrawlerPlugin`; it needs Bevy's asset,
+mesh and PBR plugins (a host that draws has them; the unit tests add `AssetPlugin` and the three asset types).
+- **Made once, at startup:** one body `Mesh` from og-brawler's `humanoid_model` (positions, normals, uvs, tangents,
+  indices), ten `StandardMaterial`s from `palette`'s linear tints (roughness 0.7), and two terrain materials sharing a
+  2×2-texel checker `Image` with nearest filtering and a repeating address mode. `BrawlerRenderAssets` holds them.
+- **Brawlers:** `dress_brawlers` gives each presented brawler, once, the body `Mesh3d`, its tint's material (the tint
+  index modulo ten), a `Transform` and `Visibility` (Bevy's `Mesh3d` requires only `Transform`, and an entity without
+  `Visibility` is never drawn). `place_brawlers` writes, every frame, translation = root + `root_to_model` and rotation =
+  the facing, and hides a brawler the peer did not present this frame (G-02).
+- **Terrain:** `BrawlerTerrain` (§10) keeps a render queue once the plugin asks for it: each accepted chunk and each
+  released coordinate. `mesh_terrain` drains it in `Update`: a chunk's mesh entity is despawned on release and replaced
+  when the chunk is accepted again. `terrain_mesh` builds the mesh from the chunk's samples relative to the anchor: the
+  chunk's corner is the world corner minus the anchor, subtracted in f64, and the vertices are relative to the corner
+  (as `OgbWorld-rationale.md` §12 does for the bodies). Normals come from the samples by central differences, one-sided
+  at the chunk's edges. A cell with a hole sample loses the triangles that touch it. The uvs are world metres over two
+  one-metre checker squares, offset by the corner's phase, so the checker is continuous across chunks; the two
+  materials alternate by chunk parity (cx + cz), so chunk edges show.
+- **No per-frame mesh writes:** `brawlers_move_every_frame_and_the_body_mesh_is_written_once` (no peer: three presented
+  brawler entities) moves every brawler in each of 60 frames: each ends at its last root plus `root_to_model` with the
+  body mesh, `AssetEvent<Mesh>` shows one `Added` (the body) and no `Modified`, and `Assets<Mesh>` holds one mesh.
+  **Seen failing:** G-02's mutant, `61 mesh writes` (one per update).
+- **`a_terrain_chunk_mesh_faces_up_with_the_samples_normals_relative_to_the_anchor`:** a 4×4-cell ramp chunk at an
+  anchor: the corner, the positions, every normal and every triangle's face equal the ramp's, and the uvs start at the
+  corner's phase.
+
+## 12. The devices (task 17b)
+
+`LocalControls` holds one `Option<og_brawler::Controls>` per local index. `drive_peer` posts each `Some` entry with
+`set_controls` before the frame, on a started client, as it posts `LocalScriptedInputs`. A brawler driven by controls
+ignores its scripted input from then on (`OgbCapi-guards.md` G-19), so a host chooses one of the two per player.
+
+`DeviceControlsPlugin` fills `LocalControls` from Bevy's devices in `OgBrawlerSystems::Controls`, which both plugins
+order after Bevy's `InputSystems` (so `ButtonInput`, `AccumulatedMouseMotion` and `Gamepad` hold this frame's events; the
+reader orders itself, so an app without `OgBrawlerPlugin` reads this frame's devices too) and `OgBrawlerPlugin` orders
+before `Frame` (so the peer frame of the same update posts them). It is a separate plugin because a host that drives
+its players by script must not have idle devices take them over.
+
+**The map** (`controls.rs`'s constants; the user may change it):
+
+| Action | Unreal (og-brawler's `GameInputMapping.cpp`) | Bevy, local index 0 | Bevy, gamepad i → local index i |
+|---|---|---|---|
+| Move | WASD, D-pad | `KeyW`, `KeyS`, `KeyA`, `KeyD` | `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight` |
+| MoveStick | left stick | — | left stick |
+| Aim | right stick | — | right stick |
+| Look | mouse XY | `AccumulatedMouseMotion` | — |
+| LeftAttack | left mouse button, RB | `MouseButton::Left` | `RightTrigger` (RB) |
+| RightAttack | right mouse button, RT | `MouseButton::Right` | `RightTrigger2` (RT) |
+| HoldGuard | Left Shift, LB | `ShiftLeft` | `LeftTrigger` (LB) |
+| BlockLook (toggle) | 5, Y | `Digit5` | `North` (Y) |
+| Schemes | 7, 8, 9, 0 | `Digit1` to `Digit4` (the Backlog's keys) | — |
+| Cursor | the mouse position, primary player | the last `CursorMoved` in the primary window | — |
+
+- **Gamepads** are numbered in entity order; gamepad 0 also drives index 0, as Unreal gives controller 0 to the first
+  player. An index above 0 gets controls only while `LocalPlayers` says it is live, so a missing player is not posted
+  every frame (the C ABI would drop and count each post).
+- **The move keys** combine the keys and the D-pad per axis by the larger absolute value, Enhanced Input's default
+  `TakeHighestAbsoluteValue` (G-03). `dpad_held` is any D-pad button held, Unreal's `IsInputKeyDown` test.
+- **Edges:** the block-look toggle and the scheme keys are `just_pressed`; everything else is held.
+- **The cursor** is the last `CursorMoved` position (logical pixels) until a `CursorLeft` (G-04). The ray is the lent
+  camera's `viewport_to_world` at that position, in the camera's world space, which is the simulation frame relative to
+  the anchor here; the pixels the ABI's cursor latch counts are that position times the window's scale factor.
+- **Players 1 to 3 send no cursor**, so they have no ray and no mouse aim: their idle aim is the flattened camera
+  forward, while Unreal deprojects the shared cursor for every local player (`OgbControls-rationale.md` §6, a
+  cross-engine difference; the user decides whether Unreal's projection becomes primary-only).
+- **Signs:** Bevy's sticks and D-pad are y up and its mouse motion y down, as the ABI takes them
+  (`OgbControls-rationale.md` §2).
+
+**Tests** (`tests/controls.rs`): `the_frame_sees_the_devices_of_its_own_update` (a W press written before an update is
+seen by a system in `Frame` in that update; **seen failing** with `Controls` ordered after `Frame`);
+`a_pressed_key_or_button_is_an_edge_and_a_held_one_a_level`; `a_local_player_that_is_not_live_gets_no_controls`;
+`the_keyboard_and_mouse_drive_index_zero_and_gamepad_i_drives_index_i`. The unit test
+`a_started_client_posts_every_local_controls_before_its_frame_and_an_opened_one_none` checks `drive`'s order. The
+stand-in's `the_devices_install_gilrs_and_read_its_gamepad_entities` runs the plugin without `OgBrawlerPlugin`, so it
+checks the plugin's own order: **seen failing** with that set ordered before `InputSystems` (the gamepad's RT not read).
+
+## 13. The visualization (task 19)
+
+<!-- lint-external-ref: bevy_gizmos -- a Cargo feature of Bevy 0.19.1 (gizmos), enabled in crates/bevy_og_brawler/Cargo.toml; the lint does not index Cargo.toml -->
+<!-- lint-external-ref: bevy_gizmos_render -- a Cargo feature of Bevy 0.19.1 (gizmo rendering), enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
+
+`BrawlerVizPlugin` draws the peer's draw list (`OgbPresent-rationale.md`) in `Update`, after `OgBrawlerSystems::Present`.
+It is a plugin of its own, beside `BrawlerRenderPlugin`, so the render plugin's one-mesh test still holds; an app adds
+Bevy's `GizmoPlugin` (in `DefaultPlugins` with the `bevy_gizmos` feature this crate turns on) and, to see it, the
+`bevy_gizmos_render` feature.
+
+- **Triangles, meshes and boxes:** one dynamic mesh, made at startup with `RenderAssetUsages::MAIN_WORLD | RENDER_WORLD`
+  (the main world keeps the attributes, so they can be rewritten), a `StandardMaterial` that is unlit, alpha-blended,
+  two-sided and has no cull mode, and `NoFrustumCulling` (its bounds change every frame). Each frame rewrites its
+  positions, linear vertex colours (from the sRGB8 bytes) and `u32` indices in command order, so the triangles keep
+  og-brawler's submission order inside the mesh; a box is eight corners and twelve triangles. The three `Vec`s are taken
+  out of the mesh, refilled and put back, and keep the capacity reserved at startup: `VIZ_VERTEX_CAPACITY` (1536 list
+  vertices and eight per box, 1664) and `VIZ_INDEX_CAPACITY` (3392 and 36 per box, 3968). A frame without triangles hides
+  the entity and leaves the mesh unwritten.
+- **Lines and arcs:** immediate `Gizmos` lines in command order (the Backlog's Q-R2: lines as gizmos, version 0); an arc
+  draws its segments. The line width is the gizmo group's default, not og-brawler's thickness.
+- **Spheres and points:** pooled retained `Gizmo` entities (the Backlog's Q-R5: pooled, as wire), one per sphere drawn this frame: the spheres with a lifetime
+  of zero or less in command order, then the points (Unreal's 50 cm red sphere), then the live timed spheres. Each uses
+  a unit wire sphere of its colour (16 segments, Unreal's sphere segment count), made the first time the colour is seen,
+  scaled by the radius; the pool grows on demand and a slot with nothing to draw takes an empty `GizmoAsset`, because the
+  retained gizmos' extraction does not read `Visibility`.
+- **`BrawlerVizStats`** keeps the frames drawn, the peaks, the overflow total, the mesh capacities and how often they
+  changed; at `AppExit` the plugin logs `[OgBevy.Viz] frames= ... capacity_changes= overflow_total=`.
+- **Tests:** `viz.rs`'s unit tests (one mesh in submission order with rebased indices and linear colours; an arc's
+  segments in command order); `tests/viz.rs` runs a client app against an authority peer for 300 frames of device
+  controls (back, back + right attack, left attack): the mesh equals the list's vertices in command order every frame,
+  the entity is shown, the live pooled spheres equal the spheres listed, the capacities are `[1664, 1664, 3968]` and never
+  change, no overflow, and one `[OgBevy.Viz]` line at exit. Seen failing: R4 indices not rebased, R5 arc segments
+  skipped, R6 positions not reserved, R7 pool not hidden, R8 mesh never shown.

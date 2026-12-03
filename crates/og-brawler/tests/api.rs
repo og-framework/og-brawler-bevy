@@ -151,3 +151,95 @@ fn the_local_coop_key_names_are_og_brawlers() {
     assert_eq!(names.add, "Tab");
     assert_eq!(names.remove, "End");
 }
+
+#[test]
+fn the_humanoid_model_is_one_static_triangle_mesh() {
+    let model = og_brawler::humanoid_model().unwrap();
+    let vertices = model.positions.len();
+    assert!(vertices > 0);
+    assert_eq!(model.normals.len(), vertices);
+    assert_eq!(model.uvs.len(), vertices);
+    assert_eq!(model.tangents.len(), vertices);
+    assert!(!model.indices.is_empty());
+    assert_eq!(model.indices.len() % 3, 0);
+    assert!(
+        model
+            .indices
+            .iter()
+            .all(|&index| (index as usize) < vertices)
+    );
+    assert!(model.root_to_model_offset[1] < 0.0);
+    let again = og_brawler::humanoid_model().unwrap();
+    assert!(std::ptr::eq(model.positions, again.positions));
+    assert!(std::ptr::eq(model.indices, again.indices));
+}
+
+#[test]
+fn the_palette_holds_the_ten_tints_and_the_visualization_colours() {
+    let palette = og_brawler::palette().unwrap();
+    assert_eq!(palette.tints.len(), sys::OGB_PALETTE_TINT_COUNT as usize);
+    assert_eq!(
+        palette.viz_colors.len(),
+        sys::OGB_PALETTE_VIZ_COLOR_COUNT as usize
+    );
+    assert!(palette.tints.iter().all(|tint| tint[3] == 1.0));
+    assert!(palette.viz_colors.iter().all(|color| color[3] == 255));
+}
+
+#[test]
+fn the_camera_settings_default_to_unreals_iso_rotation_and_spring_arm() {
+    let settings = og_brawler::CameraSettings::default();
+    assert_eq!(settings.iso_pitch_deg, -60.0);
+    assert_eq!(settings.iso_yaw_deg, 0.0);
+    assert_eq!(settings.probe_radius_metres, 0.12);
+    assert!(settings.collision_test);
+    assert_eq!(settings.fov_axis, sys::OGB_FOV_AXIS_SHORTER);
+    assert_eq!(settings.boom_length_at_target_pitch_cm, 2500.0);
+}
+
+#[test]
+fn the_authority_presents_nothing_and_refuses_the_camera() {
+    let config = PeerConfig::authority()
+        .unwrap()
+        .bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let mut peer = og_brawler::Peer::create(&config).unwrap();
+    let mut frames = vec![og_brawler::PoseFrame::default()];
+    peer.present_into(&mut frames).unwrap();
+    assert!(frames.is_empty());
+    let list = peer.draw_list().unwrap();
+    assert!(list.is_empty());
+    assert_eq!(
+        (list.frame, list.brawler_count, list.overflow_total),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        peer.set_camera_settings(&og_brawler::CameraSettings::default()),
+        Err(Error::WrongRole)
+    );
+    assert_eq!(peer.camera(0, 16.0 / 9.0).err(), Some(Error::WrongRole));
+    assert_eq!(peer.camera(0, 0.0).err(), Some(Error::InvalidArgument));
+    assert_eq!(peer.role(), Role::Authority);
+}
+
+#[test]
+fn the_controls_reach_the_abi_and_the_authority_refuses_them() {
+    let config = PeerConfig::authority()
+        .unwrap()
+        .bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let mut peer = og_brawler::Peer::create(&config).unwrap();
+    let controls = og_brawler::Controls {
+        bound: true,
+        scheme: Some(og_brawler::MovementScheme::MoveRelativeAim),
+        ..og_brawler::Controls::default()
+    };
+    assert_eq!(peer.set_controls(0, &controls), Err(Error::WrongRole));
+    let malformed = og_brawler::Controls {
+        look: [f32::NAN, 0.0],
+        ..controls
+    };
+    assert_eq!(
+        peer.set_controls(0, &malformed),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(peer.set_controls(4, &controls), Err(Error::InvalidArgument));
+}

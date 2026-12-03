@@ -243,6 +243,7 @@ fn a_second_local_player_joins_walks_on_its_own_input_and_leaves_and_no_entity_c
     );
     let mut first_applied = None;
     let mut frames_to_beside = 0u32;
+    let mut primary_heights: Vec<f64> = Vec::new();
     assert!(step_until(
         &mut client,
         &mut watch,
@@ -254,9 +255,20 @@ fn a_second_local_player_joins_walks_on_its_own_input_and_leaves_and_no_entity_c
                 first_applied = pose;
             }
             let primary = pose_of(app, own);
+            if let Some(primary) = primary.filter(|primary| primary.applied) {
+                primary_heights.push(primary.world.y);
+            }
+            let recent = &primary_heights[primary_heights.len().saturating_sub(5)..];
+            let (low, high) = recent.iter().fold((f64::MAX, f64::MIN), |(low, high), &y| {
+                (low.min(y), high.max(y))
+            });
+            let primary_at_rest = recent.len() == 5 && high - low < 0.001;
             pose.zip(primary).is_some_and(|(pose, primary)| {
                 let apart = (pose.world - primary.world).length();
-                at_spawn(&primary) && pose.world.y >= 1.05 && (1.0..2.0).contains(&apart)
+                at_spawn(&primary)
+                    && primary_at_rest
+                    && pose.world.y >= 1.05
+                    && (1.0..2.0).contains(&apart)
             })
         }
     ));

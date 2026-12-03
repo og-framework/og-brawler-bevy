@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -320,6 +321,14 @@ struct Change
 	uint64_t                                      hash = 0u;
 	float                                         nearest = -1.f;
 	std::shared_ptr<const StaticWorldDescription> shapes;
+	uint64_t                                      index = 0u;
+};
+
+struct GroundCheck
+{
+	bool                        applied = false;
+	uint64_t                    needed = 0u;
+	std::vector<StaticBatchKey> collided;
 };
 
 struct Late
@@ -354,10 +363,135 @@ struct StreamerSetup
 	CollisionCategories    blocking;
 };
 
+inline ReservedGridSlotAssigner targetSlotsOf(const StreamerSetup& setup)
+{
+	return reserveGridSlots(setup.lattice.grid(), GridSlotAssigner{ setup.gridK, 0u }, setup.targets,
+		setup.config.teleportTargetRadiusMetres);
+}
+
 inline float nearestOf(std::span<const glm::vec3> bodies, const StaticStreamBatch& batch)
 {
 	return bodies.empty() ? -1.f : std::sqrt(staticStreamNearestSquared(bodies, batch));
 }
+
+inline uint32_t startBudgetTicks(const StaticStreamGuard& guard, const StaticStreamConfig& config)
+{
+	const double perTick = static_cast<double>(guard.vMax) * guard.tickSeconds;
+	const double slack = static_cast<double>(config.teleportTargetRadiusMetres) - static_cast<double>(guard.guardMetres);
+	return static_cast<uint32_t>(std::floor(slack / perTick));
+}
+
+class StartTargets
+{
+public:
+	void noteWaiting(uint32_t simId, const glm::vec3& position)
+	{
+		Target& target = m_targets[simId];
+		if (!target.approved)
+			target.position = position;
+	}
+
+	void approve(uint32_t simId, const glm::vec3& position)
+	{
+		m_targets[simId] = Target{ position, true };
+	}
+
+	bool counted(uint32_t simId) { return m_targets.erase(simId) > 0u; }
+
+	template <typename F>
+	void keepListed(F&& isListed)
+	{
+		std::erase_if(m_targets, [&isListed](const auto& entry) { return !isListed(entry.first); });
+	}
+
+	std::vector<glm::vec3> targets() const
+	{
+		std::vector<glm::vec3> out;
+		out.reserve(m_targets.size());
+		for (const auto& [simId, target] : m_targets)
+			out.push_back(target.position);
+		return out;
+	}
+
+	bool contains(uint32_t simId) const { return m_targets.contains(simId); }
+
+private:
+	struct Target
+	{
+		glm::vec3 position{ 0.f };
+		bool      approved = false;
+	};
+
+	std::map<uint32_t, Target> m_targets;
+};
+
+struct StartWait
+{
+	uint64_t frames = 0u;
+	double   seconds = 0.0;
+};
+
+struct Appearance
+{
+	bool                    first = false;
+	std::optional<uint32_t> startTick;
+};
+
+class ClientStarts
+{
+public:
+	StartWait noteWaiting(uint32_t simId, const StartWait& now) { return m_waits.try_emplace(simId, now).first->second; }
+
+	bool noteUnder(uint32_t simId, StaticBatchKey key) { return m_under.emplace(simId, key.value).second; }
+
+	void approve(uint32_t simId, uint32_t authorityTick)
+	{
+		m_startTicks[simId] = authorityTick;
+		m_waits.erase(simId);
+	}
+
+	Appearance appeared(uint32_t simId)
+	{
+		if (!m_seen.insert(simId).second)
+			return Appearance{};
+		const auto started = m_startTicks.find(simId);
+		if (started == m_startTicks.end())
+			return Appearance{ true, std::nullopt };
+		return Appearance{ true, started->second };
+	}
+
+	template <typename F>
+	void keepListed(F&& isListed)
+	{
+		std::erase_if(m_waits, [&isListed](const auto& wait) { return !isListed(wait.first); });
+		std::erase_if(m_under, [&isListed](const auto& under) { return !isListed(under.first); });
+	}
+
+	template <typename F>
+	void keepPresent(F&& isPresent)
+	{
+		for (auto seen = m_seen.begin(); seen != m_seen.end();)
+		{
+			if (isPresent(*seen))
+			{
+				++seen;
+				continue;
+			}
+			m_startTicks.erase(*seen);
+			seen = m_seen.erase(seen);
+		}
+	}
+
+	bool seen(uint32_t simId) const { return m_seen.contains(simId); }
+	bool started(uint32_t simId) const { return m_startTicks.contains(simId); }
+	bool waiting(uint32_t simId) const { return m_waits.contains(simId); }
+
+private:
+	std::map<uint32_t, StartWait>           m_waits;
+	std::set<std::pair<uint32_t, uint64_t>> m_under;
+	std::map<uint32_t, uint32_t>            m_startTicks;
+	std::set<uint32_t>                      m_seen;
+};
 
 class Streamer
 {
@@ -365,7 +499,7 @@ public:
 	explicit Streamer(StreamerSetup setup)
 		: m_setup(std::move(setup))
 		, m_grid(m_setup.lattice.grid())
-		, m_slots{ m_setup.gridK, 0u }
+		, m_slots(targetSlotsOf(m_setup))
 		, m_policy(m_setup.config, m_setup.ringDepthTicks)
 	{
 		m_wanted = keysOf(startPlan().add);
@@ -376,6 +510,18 @@ public:
 	uint32_t loadedCount() const { return static_cast<uint32_t>(m_policy.loaded().size()); }
 	bool started() const { return m_started; }
 	uint32_t slotCount() const { return m_slots.slotCount(); }
+	uint32_t reservedCount() const { return static_cast<uint32_t>(m_slots.reserved().size()); }
+
+	uint32_t heldCount(std::size_t index) const
+	{
+		const float radius = m_setup.config.teleportTargetRadiusMetres;
+		const std::span<const glm::vec3> target(&m_setup.targets.at(index), 1u);
+		return static_cast<uint32_t>(std::count_if(m_slots.reserved().begin(), m_slots.reserved().end(),
+			[&](StaticBatchKey key)
+			{
+				return staticStreamNearestSquared(target, m_grid.batch(gridBatchX(key), gridBatchZ(key), m_slots)) <= radius * radius;
+			}));
+	}
 
 	std::vector<StaticStreamBatch> wanted() const
 	{
@@ -408,11 +554,35 @@ public:
 		return frame(tick, {});
 	}
 
+	void setStartTargets(std::vector<glm::vec3> targets) { m_startTargets = std::move(targets); }
+
+	GroundCheck groundApplied(const glm::vec3& position, uint64_t appliedChanges) const
+	{
+		GroundCheck check;
+		check.applied = true;
+		for (const StaticStreamBatch& batch :
+			gridBatchesNear(m_grid, m_slots, std::span<const glm::vec3>(&position, 1u), m_setup.config.teleportTargetRadiusMetres))
+		{
+			if (m_colliding.contains(batch.key))
+			{
+				check.collided.push_back(batch.key);
+				continue;
+			}
+			const auto added = m_addIndex.find(batch.key);
+			if (added != m_addIndex.end())
+				check.needed = std::max(check.needed, added->second);
+			if (added == m_addIndex.end() || added->second > appliedChanges)
+				check.applied = false;
+		}
+		return check;
+	}
+
 	FrameReport frame(uint32_t tick, std::span<const glm::vec3> bodies)
 	{
 		m_tick = std::max(m_tick, tick);
 		FrameReport report;
-		const StaticStreamPlan plan = m_policy.plan(m_tick, bodies, m_setup.targets, candidates(bodies));
+		const std::vector<glm::vec3> targets = allTargets();
+		const StaticStreamPlan plan = m_policy.plan(m_tick, bodies, targets, candidates(bodies, targets));
 		for (const StaticStreamBatch& batch : plan.remove)
 		{
 			m_policy.recordRemoved(batch);
@@ -425,6 +595,8 @@ public:
 				m_loadedHash.erase(loaded);
 			}
 			change.nearest = nearestOf(bodies, batch);
+			change.index = ++m_changeIndex;
+			m_addIndex.erase(batch.key);
 			report.changes.push_back(std::move(change));
 			report.released.push_back(batch);
 		}
@@ -447,6 +619,8 @@ public:
 				heightFieldBatch(m_setup.lattice, offered->second, m_setup.categories, m_setup.blocking));
 			m_loadedHash[batch.key] = offered->second.hash;
 			m_offered.erase(offered);
+			change.index = ++m_changeIndex;
+			m_addIndex[batch.key] = change.index;
 			report.changes.push_back(std::move(change));
 		}
 		std::map<StaticBatchKey, StaticStreamBatch> late;
@@ -482,7 +656,7 @@ public:
 
 	StaticStreamPlan startPlan() const
 	{
-		return staticStream::wanted(m_setup.config, 0u, {}, m_setup.targets, candidates({}), {});
+		return staticStream::wanted(m_setup.config, 0u, {}, m_setup.targets, candidates({}, m_setup.targets), {});
 	}
 
 private:
@@ -494,24 +668,34 @@ private:
 		return keys;
 	}
 
-	std::vector<StaticStreamBatch> candidates(std::span<const glm::vec3> bodies) const
+	std::vector<glm::vec3> allTargets() const
+	{
+		std::vector<glm::vec3> targets = m_setup.targets;
+		targets.insert(targets.end(), m_startTargets.begin(), m_startTargets.end());
+		return targets;
+	}
+
+	std::vector<StaticStreamBatch> candidates(std::span<const glm::vec3> bodies, std::span<const glm::vec3> targets) const
 	{
 		std::vector<StaticStreamBatch> found = gridBatchesNear(m_grid, m_slots, bodies, m_setup.config.loadRadiusMetres);
-		const std::vector<StaticStreamBatch> targets =
-			gridBatchesNear(m_grid, m_slots, m_setup.targets, m_setup.config.teleportTargetRadiusMetres);
-		found.insert(found.end(), targets.begin(), targets.end());
+		const std::vector<StaticStreamBatch> near =
+			gridBatchesNear(m_grid, m_slots, targets, m_setup.config.teleportTargetRadiusMetres);
+		found.insert(found.end(), near.begin(), near.end());
 		return found;
 	}
 
 	StreamerSetup                               m_setup;
 	StaticBatchGrid                             m_grid;
-	GridSlotAssigner                            m_slots;
+	ReservedGridSlotAssigner                    m_slots;
 	StaticStreamPolicy                          m_policy;
 	std::map<StaticBatchKey, StaticStreamBatch> m_wanted;
 	std::map<StaticBatchKey, Chunk>             m_offered;
 	std::map<StaticBatchKey, uint64_t>          m_loadedHash;
 	std::map<StaticBatchKey, StaticStreamBatch> m_late;
 	std::map<StaticBatchKey, StaticStreamCollision> m_colliding;
+	std::vector<glm::vec3>                      m_startTargets;
+	std::map<StaticBatchKey, uint64_t>          m_addIndex;
+	uint64_t                                    m_changeIndex = 0u;
 	uint32_t                                    m_tick = 0u;
 	bool                                        m_started = false;
 };

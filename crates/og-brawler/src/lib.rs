@@ -2,21 +2,31 @@
 // docs/OgbCrates-rationale.md
 
 mod config;
+mod draw_list;
 mod error;
 mod log_sink;
 mod peer;
+mod present;
 mod types;
 mod world;
 
 use core::ffi::{CStr, c_char};
 
 pub use config::PeerConfig;
+pub use draw_list::{
+    DrawList, TimedSphere, VizArc, VizBatch, VizBox, VizCommand, VizLine, VizOp, VizPoint,
+    VizSphere, VizVertex,
+};
 pub use error::{Error, Result};
 pub use log_sink::{LOG_CHANNEL_CAPACITY, LOG_TARGET, drain_log, log_lines_dropped};
 pub use peer::Peer;
+pub use present::{
+    CameraSettings, CameraView, HumanoidModel, Palette, PoseFrame, humanoid_model, palette,
+};
 pub use types::{
-    Brawler, Counters, DisconnectReason, LinkState, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp,
-    LocalPlayerRefusal, LocalPlayerState, PeerInfo, Phase, Pose, Role, ScriptedInput,
+    Brawler, Controls, Counters, Cursor, DisconnectReason, LinkState, LocalCoopKeyNames,
+    LocalPlayer, LocalPlayerOp, LocalPlayerRefusal, LocalPlayerState, MovementScheme, PeerInfo,
+    Phase, Pose, Role, ScriptedInput,
 };
 pub use world::{WorldChunk, WorldConfig, chunk_hash};
 

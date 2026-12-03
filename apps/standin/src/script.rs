@@ -8,13 +8,63 @@ pub const TICKS_PER_SECOND: f64 = 60.0;
 /// The most local players a script can drive: indices 0 to 3.
 pub const LOCAL_PLAYERS: u8 = 4;
 
+/// `ScriptedInput::flags`' guard bit.
+pub const GUARD_FLAG: u8 = 1;
+
+/// A key the synthetic device commands press: the keys `bevy_og_brawler`'s device map reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyName {
+    W,
+    A,
+    S,
+    D,
+    LeftShift,
+    Digit(u8),
+}
+
+impl KeyName {
+    fn parse(word: &str) -> Option<KeyName> {
+        Some(match word {
+            "W" => KeyName::W,
+            "A" => KeyName::A,
+            "S" => KeyName::S,
+            "D" => KeyName::D,
+            "LeftShift" => KeyName::LeftShift,
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                KeyName::Digit(digit.as_bytes()[0] - b'0')
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Move { local_index: u8, x: f32, z: f32 },
     Idle { local_index: u8 },
+    AttackLeft { local_index: u8, x: f32, z: f32 },
+    AttackRight { local_index: u8, x: f32, z: f32 },
+    Guard { local_index: u8, x: f32, z: f32 },
     JoinLocal,
     LeaveLocal,
     Quit,
+    Key { key: KeyName, down: bool },
+    MouseButton { right: bool, down: bool },
+    Cursor { x: f32, y: f32 },
+    Look { dx: f32, dy: f32 },
+}
+
+impl Command {
+    /// A synthetic device event, which needs `--devices`.
+    pub fn is_device(&self) -> bool {
+        matches!(
+            self,
+            Command::Key { .. }
+                | Command::MouseButton { .. }
+                | Command::Cursor { .. }
+                | Command::Look { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,7 +103,40 @@ impl Script {
                 ref rest => (0, rest),
             };
             let local = local_index != 0 || words.get(1) == Some(&"local");
+            let state = |word: &str| match word {
+                "down" => Ok(true),
+                "up" => Ok(false),
+                _ => Err(bad("the state is not 'down' or 'up'")),
+            };
+            let pair = |a: &str, b: &str| -> Result<(f32, f32), String> {
+                let a: f32 = a.parse().map_err(|_| bad("not a number"))?;
+                let b: f32 = b.parse().map_err(|_| bad("not a number"))?;
+                if a.is_finite() && b.is_finite() {
+                    Ok((a, b))
+                } else {
+                    Err(bad("not a finite number"))
+                }
+            };
+            let aim = |x: &str, z: &str| -> Result<(f32, f32), String> {
+                let (x, z) = pair(x, z)?;
+                if (x * x + z * z - 1.0).abs() > 1e-3 {
+                    return Err(bad("the aim (x, z) must have length 1"));
+                }
+                Ok((x, z))
+            };
             let command = match rest {
+                ["attack", "left", x, z] => {
+                    let (x, z) = aim(x, z)?;
+                    Command::AttackLeft { local_index, x, z }
+                }
+                ["attack", "right", x, z] => {
+                    let (x, z) = aim(x, z)?;
+                    Command::AttackRight { local_index, x, z }
+                }
+                ["guard", x, z] => {
+                    let (x, z) = aim(x, z)?;
+                    Command::Guard { local_index, x, z }
+                }
                 ["move", x, z] => {
                     let x: f32 = x.parse().map_err(|_| bad("x is not a number"))?;
                     let z: f32 = z.parse().map_err(|_| bad("z is not a number"))?;
@@ -66,10 +149,29 @@ impl Script {
                 ["join_local"] if !local => Command::JoinLocal,
                 ["leave_local"] if !local => Command::LeaveLocal,
                 ["quit"] if !local => Command::Quit,
+                ["key", name, down] if !local => Command::Key {
+                    key: KeyName::parse(name)
+                        .ok_or_else(|| bad("the key is not W, A, S, D, LeftShift or a digit"))?,
+                    down: state(down)?,
+                },
+                ["mouse", button @ ("left" | "right"), down] if !local => Command::MouseButton {
+                    right: *button == "right",
+                    down: state(down)?,
+                },
+                ["cursor", x, y] if !local => {
+                    let (x, y) = pair(x, y)?;
+                    Command::Cursor { x, y }
+                }
+                ["look", dx, dy] if !local => {
+                    let (dx, dy) = pair(dx, dy)?;
+                    Command::Look { dx, dy }
+                }
                 _ => {
                     return Err(bad(
-                        "expected '<tick> [local <i>] move <x> <z>', '<tick> [local <i>] idle', '<tick> join_local', \
-                         '<tick> leave_local' or '<tick> quit'",
+                        "expected '<tick> [local <i>] move <x> <z>', '<tick> [local <i>] idle', \
+                         '<tick> [local <i>] attack left|right <x> <z>', '<tick> [local <i>] guard <x> <z>', \
+                         '<tick> join_local', '<tick> leave_local', '<tick> quit', '<tick> key <K> down|up', \
+                         '<tick> mouse left|right down|up', '<tick> cursor <x> <y>' or '<tick> look <dx> <dy>'",
                     ));
                 }
             };
@@ -89,6 +191,11 @@ impl Script {
 
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    /// Whether a step writes a synthetic device event.
+    pub fn has_device_steps(&self) -> bool {
+        self.steps.iter().any(|step| step.command.is_device())
     }
 }
 
@@ -114,7 +221,37 @@ pub fn input_of(command: Command) -> Option<(u8, ScriptedInput)> {
                 ..ScriptedInput::default()
             },
         )),
-        Command::JoinLocal | Command::LeaveLocal | Command::Quit => None,
+        Command::AttackLeft { local_index, x, z } => Some((
+            local_index,
+            ScriptedInput {
+                aim_direction: [x, 0.0, z],
+                attack_left: true,
+                ..ScriptedInput::default()
+            },
+        )),
+        Command::AttackRight { local_index, x, z } => Some((
+            local_index,
+            ScriptedInput {
+                aim_direction: [x, 0.0, z],
+                attack_right: true,
+                ..ScriptedInput::default()
+            },
+        )),
+        Command::Guard { local_index, x, z } => Some((
+            local_index,
+            ScriptedInput {
+                aim_direction: [x, 0.0, z],
+                flags: GUARD_FLAG,
+                ..ScriptedInput::default()
+            },
+        )),
+        Command::JoinLocal
+        | Command::LeaveLocal
+        | Command::Quit
+        | Command::Key { .. }
+        | Command::MouseButton { .. }
+        | Command::Cursor { .. }
+        | Command::Look { .. } => None,
     }
 }
 
@@ -215,6 +352,20 @@ mod tests {
             ("0 local 0 join_local", 1),
             ("0 local 1 leave_local", 1),
             ("0 join_local 1", 1),
+            ("0 key Q down", 1),
+            ("0 key W pressed", 1),
+            ("0 local 1 key W down", 1),
+            ("0 mouse middle down", 1),
+            ("0 cursor 1 nan", 1),
+            ("0 look 1", 1),
+            ("0 attack left 1", 1),
+            ("0 attack middle 1 0", 1),
+            ("0 attack right 0.5 0", 1),
+            ("0 attack right 0 0", 1),
+            ("0 attack left nan 1", 1),
+            ("0 guard 1", 1),
+            ("0 guard 2 0", 1),
+            ("0 guard 0 0 1", 1),
         ] {
             let error = Script::parse(text).unwrap_err();
             assert!(
@@ -222,6 +373,41 @@ mod tests {
                 "{text:?}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn the_device_commands_parse_and_need_no_local_index() {
+        let script = Script::parse(
+            "0 key W down\n1 key LeftShift up\n2 key 5 down\n3 mouse right down\n4 cursor 640 360\n5 look -3 2\n",
+        )
+        .unwrap();
+        let commands: Vec<Command> = script.steps().iter().map(|step| step.command).collect();
+        assert_eq!(
+            commands,
+            [
+                Command::Key {
+                    key: KeyName::W,
+                    down: true
+                },
+                Command::Key {
+                    key: KeyName::LeftShift,
+                    down: false
+                },
+                Command::Key {
+                    key: KeyName::Digit(5),
+                    down: true
+                },
+                Command::MouseButton {
+                    right: true,
+                    down: true
+                },
+                Command::Cursor { x: 640.0, y: 360.0 },
+                Command::Look { dx: -3.0, dy: 2.0 },
+            ]
+        );
+        assert!(script.has_device_steps());
+        assert!(commands.iter().all(|command| input_of(*command).is_none()));
+        assert!(!Script::parse("0 move 1 0\n").unwrap().has_device_steps());
     }
 
     #[test]
@@ -244,6 +430,66 @@ mod tests {
             [0.0; 3]
         );
         assert_eq!(input_of(Command::Quit), None);
+    }
+
+    #[test]
+    fn an_attack_presses_its_button_and_a_guard_holds_the_guard_bit_both_aimed_and_standing() {
+        let script = Script::parse(
+            "0 attack left 0.6 -0.8\n8 idle\n20 local 1 attack right -1 0\n30 guard 0 1\n90 idle\n",
+        )
+        .unwrap();
+        let commands: Vec<Command> = script.steps().iter().map(|step| step.command).collect();
+        assert_eq!(
+            commands[..4],
+            [
+                Command::AttackLeft {
+                    local_index: 0,
+                    x: 0.6,
+                    z: -0.8
+                },
+                Command::Idle { local_index: 0 },
+                Command::AttackRight {
+                    local_index: 1,
+                    x: -1.0,
+                    z: 0.0
+                },
+                Command::Guard {
+                    local_index: 0,
+                    x: 0.0,
+                    z: 1.0
+                },
+            ]
+        );
+        assert!(!script.has_device_steps());
+        let (index, left) = input_of(commands[0]).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(
+            (left.attack_left, left.attack_right, left.flags),
+            (true, false, 0)
+        );
+        assert_eq!(left.aim_direction, [0.6, 0.0, -0.8]);
+        assert_eq!(
+            (left.move_stick, left.move_direction_world),
+            ([0.0; 2], [0.0; 3])
+        );
+        let (index, right) = input_of(commands[2]).unwrap();
+        assert_eq!(index, 1);
+        assert_eq!((right.attack_left, right.attack_right), (false, true));
+        let (_, guard) = input_of(commands[3]).unwrap();
+        assert_eq!(
+            (guard.attack_left, guard.attack_right, guard.flags),
+            (false, false, GUARD_FLAG)
+        );
+        assert_eq!(guard.aim_direction, [0.0, 0.0, 1.0]);
+        assert_eq!(
+            (guard.move_stick, guard.move_direction_world),
+            ([0.0; 2], [0.0; 3])
+        );
+        let (_, idle) = input_of(commands[1]).unwrap();
+        assert_eq!(
+            (idle.attack_left, idle.attack_right, idle.flags),
+            (false, false, 0)
+        );
     }
 
     #[test]

@@ -297,7 +297,14 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_peer_present(peer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_present(peer, &presentBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_peer_present(peer, &presentBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_peer_present(peer, &present)) == OGB_NOT_IMPLEMENTED);
+	ogb_present presentReserved = prefixed<ogb_present>();
+	presentReserved.struct_size = 8u;
+	CHECK((ogb_peer_present(peer, &presentReserved)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_present(peer, &present)) == OGB_BAD_SIZE);
+	present.element_size = sizeof(ogb_pose_frame);
+	present.pose_count = 99u;
+	CHECK((ogb_peer_present(peer, &present)) == OGB_OK);
+	CHECK(present.pose_count == 0u);
 
 	ogb_world_wanted wanted = prefixed<ogb_world_wanted>();
 	wanted.element_size = sizeof(ogb_world_chunk);
@@ -353,7 +360,22 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_humanoid_model(nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_humanoid_model(&modelBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_humanoid_model(&modelBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_humanoid_model(&model)) == OGB_NOT_IMPLEMENTED);
+	ogb_humanoid_model_data modelReserved = prefixed<ogb_humanoid_model_data>();
+	modelReserved.struct_size = 8u;
+	CHECK((ogb_humanoid_model(&modelReserved)) == OGB_NOT_IMPLEMENTED);
+	ogb_humanoid_model_data modelBadReserved = prefixed<ogb_humanoid_model_data>();
+	modelBadReserved.reserved0 = 1u;
+	CHECK((ogb_humanoid_model(&modelBadReserved)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_humanoid_model(&model)) == OGB_OK);
+	CHECK(model.vertex_count > 0u);
+	CHECK(model.index_count > 0u);
+	CHECK(model.index_count % 3u == 0u);
+	CHECK((model.positions != nullptr && model.normals != nullptr && model.uvs != nullptr && model.tangents != nullptr
+		&& model.indices != nullptr));
+	CHECK(model.root_to_model_offset[1] < 0.f);
+	ogb_humanoid_model_data modelAgain = prefixed<ogb_humanoid_model_data>();
+	CHECK((ogb_humanoid_model(&modelAgain)) == OGB_OK);
+	CHECK((modelAgain.positions == model.positions && modelAgain.indices == model.indices));
 
 	ogb_palette_data palette = prefixed<ogb_palette_data>();
 	ogb_palette_data paletteBadSize = badSize<ogb_palette_data>();
@@ -361,7 +383,67 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	CHECK((ogb_palette(nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_palette(&paletteBadSize)) == OGB_BAD_SIZE);
 	CHECK((ogb_palette(&paletteBadVersion)) == OGB_BAD_VERSION);
-	CHECK((ogb_palette(&palette)) == OGB_NOT_IMPLEMENTED);
+	ogb_palette_data paletteReserved = prefixed<ogb_palette_data>();
+	paletteReserved.struct_size = 8u;
+	CHECK((ogb_palette(&paletteReserved)) == OGB_NOT_IMPLEMENTED);
+	ogb_palette_data paletteBadReserved = prefixed<ogb_palette_data>();
+	paletteBadReserved.reserved0 = 1u;
+	CHECK((ogb_palette(&paletteBadReserved)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_palette(&palette)) == OGB_OK);
+	CHECK(palette.tint_count == OGB_PALETTE_TINT_COUNT);
+	CHECK(palette.viz_color_count == OGB_PALETTE_VIZ_COLOR_COUNT);
+	for (std::uint32_t index = 0u; index < OGB_PALETTE_TINT_COUNT; ++index)
+		CHECK(palette.tints[index][3] == 1.f);
+	for (std::uint32_t index = 0u; index < OGB_PALETTE_VIZ_COLOR_COUNT; ++index)
+		CHECK(palette.viz_colors[index][3] == 255u);
+
+	ogb_camera_settings cameraSettings{};
+	CHECK((ogb_camera_settings_init(nullptr)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_camera_settings_init(&cameraSettings)) == OGB_OK);
+	CHECK(cameraSettings.struct_size == sizeof(ogb_camera_settings));
+	CHECK(cameraSettings.abi_version == OGB_ABI_VERSION);
+	CHECK(cameraSettings.iso_pitch_deg == -60.f);
+	CHECK(cameraSettings.iso_yaw_deg == 0.f);
+	CHECK(cameraSettings.probe_radius_metres == 0.12f);
+	CHECK(cameraSettings.collision_test == 1u);
+	CHECK(cameraSettings.fov_axis == OGB_FOV_AXIS_SHORTER);
+	ogb_camera_settings cameraBadSize = cameraSettings;
+	cameraBadSize.struct_size += 4u;
+	ogb_camera_settings cameraBadVersion = cameraSettings;
+	cameraBadVersion.abi_version += 1u;
+	ogb_camera_settings cameraNan = cameraSettings;
+	cameraNan.fov_deg = std::numeric_limits<float>::quiet_NaN();
+	ogb_camera_settings cameraFlag = cameraSettings;
+	cameraFlag.collision_test = 2u;
+	ogb_camera_settings cameraProbe = cameraSettings;
+	cameraProbe.probe_radius_metres = 0.f;
+	ogb_camera_settings cameraAxis = cameraSettings;
+	cameraAxis.fov_axis = 2u;
+	CHECK((ogb_peer_set_camera_settings(nullptr, &cameraSettings)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, nullptr)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraBadSize)) == OGB_BAD_SIZE);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraBadVersion)) == OGB_BAD_VERSION);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraNan)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraFlag)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraProbe)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraAxis)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_set_camera_settings(peer, &cameraSettings)) == OGB_WRONG_ROLE);
+
+	ogb_camera_view cameraView = prefixed<ogb_camera_view>();
+	ogb_camera_view cameraViewBadSize = badSize<ogb_camera_view>();
+	ogb_camera_view cameraViewBadVersion = badVersion<ogb_camera_view>();
+	const float wide = 16.f / 9.f;
+	CHECK((ogb_peer_camera(nullptr, 0u, wide, &cameraView)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_camera(peer, 0u, wide, nullptr)) == OGB_INVALID_ARGUMENT);
+	CHECK((ogb_peer_camera(peer, 0u, wide, &cameraViewBadSize)) == OGB_BAD_SIZE);
+	CHECK((ogb_peer_camera(peer, 0u, wide, &cameraViewBadVersion)) == OGB_BAD_VERSION);
+	CHECK((ogb_peer_camera(peer, OGB_MAX_LOCAL_PLAYERS, wide, &cameraView)) == OGB_INVALID_ARGUMENT);
+	for (const float aspect : { 0.f, -1.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() })
+	{
+		INFO("aspect " << aspect);
+		CHECK((ogb_peer_camera(peer, 0u, aspect, &cameraView)) == OGB_INVALID_ARGUMENT);
+	}
+	CHECK((ogb_peer_camera(peer, 0u, wide, &cameraView)) == OGB_WRONG_ROLE);
 
 	std::uint8_t localIndex = 0u;
 	ogb_local_player players[8] = {};
@@ -391,7 +473,9 @@ TEST_CASE("OgbCapi.EveryPeerFunctionValidatesItsArguments", "[ogb]")
 	PeerHandle client(clientConfig(1u));
 	ogb_peer* const clientPeer = client.peer;
 	CHECK((ogb_peer_set_scripted_input(clientPeer, 0u, &input)) == OGB_BAD_STATE);
-	CHECK((ogb_peer_set_controls(clientPeer, 0u, &controls)) == OGB_NOT_IMPLEMENTED);
+	CHECK((ogb_peer_set_controls(clientPeer, 0u, &controls)) == OGB_BAD_STATE);
+	CHECK((ogb_peer_set_camera_settings(clientPeer, &cameraSettings)) == OGB_OK);
+	CHECK((ogb_peer_camera(clientPeer, 0u, wide, &cameraView)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_local_player_join(clientPeer, nullptr)) == OGB_INVALID_ARGUMENT);
 	CHECK((ogb_peer_local_player_join(clientPeer, &localIndex)) == OGB_BAD_STATE);
 	CHECK((ogb_peer_local_player_leave(clientPeer, nullptr)) == OGB_INVALID_ARGUMENT);
@@ -475,6 +559,8 @@ TEST_CASE("OgbCapi.EveryPeerCallFromAnotherThreadReturnsWrongThread", "[ogb]")
 		const ogb_scripted_input input = neutralScriptedInput();
 		const ogb_controls controls = prefixed<ogb_controls>();
 		ogb_present present = prefixed<ogb_present>();
+		const ogb_camera_settings cameraSettings = prefixed<ogb_camera_settings>();
+		ogb_camera_view cameraView = prefixed<ogb_camera_view>();
 		ogb_world_wanted wanted = prefixed<ogb_world_wanted>();
 		const ogb_world_offer offer = prefixed<ogb_world_offer>();
 		ogb_world_released released = prefixed<ogb_world_released>();
@@ -493,6 +579,8 @@ TEST_CASE("OgbCapi.EveryPeerCallFromAnotherThreadReturnsWrongThread", "[ogb]")
 		statuses.push_back(ogb_peer_set_scripted_input(peer, 0u, &input));
 		statuses.push_back(ogb_peer_set_controls(peer, 0u, &controls));
 		statuses.push_back(ogb_peer_present(peer, &present));
+		statuses.push_back(ogb_peer_set_camera_settings(peer, &cameraSettings));
+		statuses.push_back(ogb_peer_camera(peer, 0u, 1.f, &cameraView));
 		statuses.push_back(ogb_peer_world_wanted(peer, &wanted));
 		statuses.push_back(ogb_peer_world_offer(peer, &offer));
 		statuses.push_back(ogb_peer_local_player_join(peer, &localIndex));
@@ -504,7 +592,7 @@ TEST_CASE("OgbCapi.EveryPeerCallFromAnotherThreadReturnsWrongThread", "[ogb]")
 		statuses.push_back(ogb_peer_destroy(peer));
 	});
 	other.join();
-	REQUIRE(statuses.size() == 21u);
+	REQUIRE(statuses.size() == 23u);
 	for (std::size_t index = 0u; index < statuses.size(); ++index)
 	{
 		INFO("call " << index);
@@ -553,6 +641,17 @@ TEST_CASE("OgbCapi.EveryListTakesItsVersionZeroElementSize", "[ogb]")
 	count = 99u;
 	CHECK(ogb_peer_poses(server.peer, poses.data(), sizeof(ogb_pose), 2u, &count) == OGB_OK);
 	CHECK(count == 0u);
+	for (const std::uint32_t wrong : { 0u, static_cast<std::uint32_t>(sizeof(ogb_pose_frame)) - 4u,
+		static_cast<std::uint32_t>(sizeof(ogb_pose_frame)) + 4u })
+	{
+		INFO("pose frame element size " << wrong);
+		ogb_present present{};
+		present.struct_size = sizeof(ogb_present);
+		present.abi_version = OGB_ABI_VERSION;
+		present.element_size = wrong;
+		CHECK(ogb_peer_present(server.peer, &present) == OGB_BAD_SIZE);
+		CHECK(ogb_peer_present(client.peer, &present) == OGB_BAD_SIZE);
+	}
 	CHECK(ogb_peer_local_players(client.peer, players, sizeof(ogb_local_player), &count) == OGB_OK);
 	CHECK(count == OGB_MAX_LOCAL_PLAYERS);
 	CHECK(ogb_peer_local_players(server.peer, players, sizeof(ogb_local_player), &count) == OGB_WRONG_ROLE);
@@ -742,7 +841,7 @@ TEST_CASE("OgbCapi.ZEveryStatusCodeOfVersionZeroWasSeen", "[ogb]")
 	seen.insert(ogb_peer_local_player_join(client.peer, &localIndex));
 	{
 		ogb_humanoid_model_data model{};
-		model.struct_size = sizeof(ogb_humanoid_model_data);
+		model.struct_size = 8u;
 		model.abi_version = OGB_ABI_VERSION;
 		seen.insert(ogb_humanoid_model(&model));
 	}

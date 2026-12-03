@@ -74,18 +74,22 @@ def chunk_lines(streamed_tick=600, nearest=90.0):
     return lines
 
 
-def write_log(path, role, own, texts):
+def write_log(path, role, own, texts, reserved=8):
+    world = ("[Terrain.World] role=%s cells=64 spacing=1.000 origin=0.000,0.000 heights=-6.000..6.000 encoding=f32 K=8 "
+             "slots=%d bodiesPerSlot=1 targets=8 startSet=8 killPlane=-11.000" % (role, 64 + (reserved or 0)))
+    if reserved is not None:
+        world += " reserved=%d" % reserved
     lines = [line(EPOCH - 5.0, "standin", "[Standin.Start] role=%s" % role),
              line(EPOCH - 4.9, "standin", "[Standin.Ready] role=x port=1 own_sim_id=%d after=0.1s" % own),
-             line(EPOCH - 4.8, "og_brawler::cpp",
-                  "[Terrain.World] role=%s cells=64 spacing=1.000 origin=0.000,0.000 heights=-6.000..6.000" % role)]
+             line(EPOCH - 4.8, "og_brawler::cpp", world)]
     lines += [line(EPOCH + index * 0.001, "og_brawler::cpp", text) for index, text in enumerate(texts)]
     lines.append(line(EPOCH + 200.0, "standin", "[Standin.End] exit=0"))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def write_run(run_dir, server_samples=None, client_samples=None, server_extra=(), client_extra=(),
-              server_chunks=None, client_chunks=None, client_guard=GUARD, horizons=None, codes=None, server_guard=GUARD):
+              server_chunks=None, client_chunks=None, client_guard=GUARD, horizons=None, codes=None, server_guard=GUARD,
+              server_reserved=8, client_reserved=8):
     run_dir = Path(run_dir)
     points = path()
     server_samples = trace(points) if server_samples is None else server_samples
@@ -93,10 +97,10 @@ def write_run(run_dir, server_samples=None, client_samples=None, server_extra=()
         client_samples = [(tick, 0.0, 0.06, 0.0, "1.0000") for tick in range(3)] + trace(points)[3:]
     horizons = [HORIZON % tick for tick in range(300, 8100, 300)] if horizons is None else horizons
     write_log(run_dir / S, "authority", 0, [server_guard] + (chunk_lines() if server_chunks is None else server_chunks)
-              + trace_lines(server_samples, 0) + list(server_extra))
+              + trace_lines(server_samples, 0) + list(server_extra), server_reserved)
     write_log(run_dir / C, "client", 1, ([client_guard] if client_guard else [])
               + (chunk_lines() if client_chunks is None else client_chunks) + horizons
-              + trace_lines(client_samples, 1) + list(client_extra))
+              + trace_lines(client_samples, 1) + list(client_extra), client_reserved)
     roles = {role: {"exit_code": 0} for role in terrain_walk.ROLES}
     for role, code in (codes or {}).items():
         roles[role]["exit_code"] = code
@@ -165,6 +169,10 @@ POISONS = [
      lambda d: write_run(d, client_chunks=[])),
     ("the server streams nothing after its start set", ["streamed"],
      lambda d: write_run(d, server_chunks=chunk_lines(streamed_tick=0))),
+    ("a client add line with another slot for a server coordinate", ["chunk-slots"],
+     lambda d: write_run(d, client_chunks=[t.replace("coord=3,0 slot=3 ", "coord=3,0 slot=11 ") for t in chunk_lines()])),
+    ("reserved= differs between the peers", ["chunk-slots"], lambda d: write_run(d, client_reserved=9)),
+    ("reserved= on the server only", ["chunk-slots"], lambda d: write_run(d, client_reserved=None)),
     ("an insert with a body within G", ["rule-r-inserts"],
      lambda d: write_run(d, client_chunks=chunk_lines(nearest=10.0))),
     ("a late chunk on the server", ["late"],
@@ -223,7 +231,14 @@ class TerrainCheckTest(unittest.TestCase):
     def test_the_synthetic_run_passes_every_check(self):
         checker = terrain_check.TerrainChecker(self.dir)
         self.assertTrue(checker.run_checks(), [r for r in checker.results if not r[1]])
-        self.assertEqual(len(checker.results), 16)
+        self.assertEqual(len(checker.results), 17)
+
+    def test_a_pair_with_reserved_absent_on_both_peers_passes_chunk_slots(self):
+        write_run(self.dir, server_reserved=None, client_reserved=None)
+        self.assertEqual(self.failed(), [])
+        checker = terrain_check.TerrainChecker(self.dir)
+        checker.run_checks()
+        self.assertIn(("chunk-slots", True), [(name, ok) for name, ok, _ in checker.results])
 
     def test_each_poison_fails_exactly_its_own_checks(self):
         checker = terrain_check.TerrainChecker(self.dir)
@@ -252,6 +267,25 @@ class TerrainCheckTest(unittest.TestCase):
             (0.0, 0.0), 64.0)
         self.assertGreaterEqual(edges, 3)
         self.assertGreaterEqual(corners, 1)
+
+    def test_the_last_leg_seconds_set_the_walk_end_and_the_quit_ticks(self):
+        self.assertEqual(terrain_walk.LAST_LEG_TICKS, 5400)
+        try:
+            terrain_walk.set_last_leg_seconds(660.0)
+            self.assertEqual(terrain_walk.LEGS[-1], (2400, (1.0, 0.0), 39600))
+            self.assertEqual(terrain_walk.WALK_END_TICK, 42000)
+            self.assertEqual(terrain_walk.SCRIPT_TICKS, 42300)
+            self.assertEqual(terrain_walk.SERVER_QUIT_TICK, 42420)
+            script = terrain_walk.script_text("client1").splitlines()
+            self.assertEqual(script[-2:], ["42000 idle", "42300 quit"])
+            self.assertEqual(terrain_walk.script_text("server").splitlines()[-1], "42420 quit")
+        finally:
+            terrain_walk.set_last_leg_seconds(90.0)
+        self.assertEqual((terrain_walk.WALK_END_TICK, terrain_walk.SCRIPT_TICKS, terrain_walk.SERVER_QUIT_TICK),
+                         (7800, 8100, 8220))
+        for bad in (0.0, -1.0, 0.01, 90.005, float("nan"), float("inf")):
+            with self.subTest(bad):
+                self.assertRaises(ValueError, terrain_walk.last_leg_ticks_of, bad)
 
 
 if __name__ == "__main__":

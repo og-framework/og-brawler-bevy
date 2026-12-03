@@ -18,6 +18,7 @@
 
 #include "og_brawler.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -31,15 +32,24 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <numbers>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "BrawlerBevyTraits.h"
+#include "OgbCamera.h"
+#include "OgbControls.h"
+#include "OgbPresent.h"
 #include "OgbWorldStream.h"
 #include "glm/gtc/matrix_transform.hpp"
 #include "OGBrawler/BrawlerJoinScreen.h"
+#include "OGBrawler/CharacterVisualizationData.h"
+#include "OGBrawler/Presentation/BrawlerModel.h"
+#include "OGBrawler/Presentation/BrawlerPresentation.h"
+#include "OGBrawler/Presentation/VizPalette.h"
 #include "OGBrawler/CollisionCategoryConstants.h"
 #include "OGBrawler/LocalPlayers/BrawlerLocalPlayers.h"
 #include "OGBrawler/SessionConstants.h"
@@ -99,6 +109,22 @@ static_assert(OGB_REFUSAL_NOT_SUPPORTED == static_cast<uint32_t>(brawlerLocalPla
 static_assert(brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.data()[brawlerJoinScreen::kLocalCoopKeyNames.addPlayer.size()] == '\0'
 		&& brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.data()[brawlerJoinScreen::kLocalCoopKeyNames.removePlayer.size()] == '\0',
 	"ogb_local_coop_key_names hands out og-brawler's two key names as C strings, so each view ends at its literal's NUL");
+static_assert(OGB_PALETTE_TINT_COUNT == static_cast<uint32_t>(vizPalette::kBrawlerPaletteCount)
+		&& OGB_PALETTE_VIZ_COLOR_COUNT == vizPalette::kVizColorCount
+		&& sizeof(ogb_palette_data::tints) / sizeof(ogb_palette_data::tints[0]) == OGB_PALETTE_TINT_COUNT
+		&& sizeof(ogb_palette_data::viz_colors) / sizeof(ogb_palette_data::viz_colors[0]) == OGB_PALETTE_VIZ_COLOR_COUNT,
+	"ogb_palette_data holds og-brawler's whole vizPalette: the 10 linear tints and the 15 sRGB8 visualization colours");
+static_assert(OGB_POSE_FRAME_LOCAL == brawlerPresentation::kPoseFlagLocal
+		&& OGB_POSE_FRAME_SUPPORTED == brawlerPresentation::kPoseFlagSupported
+		&& OGB_POSE_FRAME_FROZEN == brawlerPresentation::kPoseFlagFrozen,
+	"OGB_POSE_FRAME_* are og-brawler's BrawlerPoseFrame flags, bit for bit");
+static_assert(OGB_FOV_AXIS_HORIZONTAL == static_cast<uint32_t>(dAttackCameraBehaviour::FovAxis::Horizontal)
+		&& OGB_FOV_AXIS_SHORTER == static_cast<uint32_t>(dAttackCameraBehaviour::FovAxis::Shorter),
+	"OGB_FOV_AXIS_* are og-brawler's FovAxis values, the og.cam.fovAxis console values");
+static_assert(offsetof(ogb_present, poses) == 8u && offsetof(ogb_humanoid_model_data, positions) == 8u
+		&& offsetof(ogb_palette_data, tint_count) == 8u,
+	"task 16 appended each reserved struct's first field at byte 8, after the version-0 prefix; a caller that passes the "
+	"8-byte prefix still gets OGB_NOT_IMPLEMENTED");
 
 namespace ogbLocalPlayerMap
 {
@@ -240,7 +266,7 @@ private:
 static_assert(ogsession::ConfigSource<ShippedNetcodeConfig>, "the ABI's netcode config is og-sim-session's ConfigSource");
 
 constexpr uint32_t kIdentityMagic   = 0x4942474Fu;
-constexpr uint32_t kIdentityVersion = 1u;
+constexpr uint32_t kIdentityVersion = 2u;
 constexpr uint64_t kFnvOffset       = 0xcbf29ce484222325ull;
 constexpr uint64_t kFnvPrime        = 0x100000001b3ull;
 
@@ -252,6 +278,12 @@ public:
 	void u32(uint32_t value)
 	{
 		for (int shift = 0; shift < 32; shift += 8)
+			m_bytes.push_back(static_cast<uint8_t>(value >> shift));
+	}
+
+	void u64(uint64_t value)
+	{
+		for (int shift = 0; shift < 64; shift += 8)
 			m_bytes.push_back(static_cast<uint8_t>(value >> shift));
 	}
 
@@ -276,6 +308,9 @@ public:
 private:
 	std::vector<uint8_t> m_bytes;
 };
+
+ogbWorld::StreamerSetup streamerSetupOf(const ogb_peer_config& config, const ogb_world_manifest& manifest,
+	const StdTraits::StaticData& data);
 
 std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentityOf(const ogb_peer_config& config, const ogb_world_manifest* manifest)
 {
@@ -304,6 +339,10 @@ std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> worldIdentityOf(const ogb_peer_con
 		const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> world = ogbWorld::worldIdentity(*manifest);
 		bytes.u32(ogbWorld::kIdentityMagic);
 		bytes.raw(world.data(), world.size());
+		const ReservedGridSlotAssigner slots = ogbWorld::targetSlotsOf(streamerSetupOf(config, *manifest, StdTraits::makeStaticData()));
+		bytes.u32(static_cast<uint32_t>(slots.reserved().size()));
+		for (const StaticBatchKey key : slots.reserved())
+			bytes.u64(key.value);
 	}
 	return bytes.identity();
 }
@@ -329,7 +368,15 @@ constexpr uint32_t kReservedWorldListBytes = 8u;
 static_assert(offsetof(ogb_world_wanted, chunks) == kReservedWorldListBytes && offsetof(ogb_world_offer, cx) == kReservedWorldListBytes,
 	"ogb_world_wanted and ogb_world_offer were version 0's 8-byte reserved prefixes; a caller that passes that size still gets "
 	"OGB_NOT_IMPLEMENTED");
+static_assert(offsetof(ogb_controls, flags) == kReservedWorldListBytes,
+	"ogb_controls was version 0's 8-byte reserved prefix; task 17b appended its fields at byte 8, and a caller that passes that "
+	"size still gets OGB_NOT_IMPLEMENTED");
+constexpr std::size_t kPresentBeforeDrawListBytes = 24u;
+static_assert(offsetof(ogb_present, commands) == kPresentBeforeDrawListBytes,
+	"ogb_peer_present accepts the 24-byte ogb_present of task 16, which ends before the draw list, and fills its poses only; "
+	"task 19 appended the draw list at byte 24");
 constexpr uint32_t kMaxPolicyTicks = 600u;
+constexpr uint32_t kMaxStreamSlots = 4096u;
 constexpr uint64_t kHorizonEveryFrames = 500u;
 constexpr float kSeamHeightMetres = 1024.f;
 constexpr float kDefaultAnchorRangeMetres = 4000.f;
@@ -667,6 +714,15 @@ StaticStreamGuardInputs guardInputsOf(const StdTraits::StaticData& data, const o
 	return inputs;
 }
 
+std::array<glm::vec3, brawlerRingout::kMaxSpawnPoints> spawnTableOf(const ogb_peer_config& config,
+	const ogb_world_manifest& manifest, const StdTraits::StaticData& data)
+{
+	const BrawlerStdGameConfig game = gameConfigOf(config, &manifest);
+	const brawlerRingout::StaticData& ringout = data.m_ringoutStaticData;
+	const float killPlane = game.killPlaneHeight.value_or(ringout.killPlaneHeight);
+	return brawlerRingout::seedFromLevelPlacements(game.spawnPlacements, ringout.spawnPoints, killPlane).spawnPoints;
+}
+
 ogbWorld::StreamerSetup streamerSetupOf(const ogb_peer_config& config, const ogb_world_manifest& manifest,
 	const StdTraits::StaticData& data)
 {
@@ -679,17 +735,36 @@ ogbWorld::StreamerSetup streamerSetupOf(const ogb_peer_config& config, const ogb
 	const float diagonal = static_cast<float>(std::sqrt(2.0 * span * span + relief * relief));
 	setup.ringDepthTicks = JoltTickWorldHostConfig{}.clientRingDepthTicks;
 	setup.config = staticStreamConfig(setup.guard, diagonal, static_cast<float>(span), setup.ringDepthTicks);
-	for (uint32_t point = 0u; point < config.spawn_point_count; ++point)
-		setup.targets.push_back(simSpawnPoint(config, point, setup.lattice.anchor));
+	for (const glm::vec3& point : spawnTableOf(config, manifest, data))
+		setup.targets.push_back(point);
 	setup.categories = terrainCategories();
 	setup.blocking = terrainBlocking();
 	return setup;
 }
 
-StreamedStaticConfig streamedConfigOf(const ogb_world_manifest& manifest)
+ogb_status validateWorldSlots(const ogb_peer_config& config, const ogb_world_manifest& manifest)
+{
+	const ogbWorld::StreamerSetup setup = streamerSetupOf(config, manifest, StdTraits::makeStaticData());
+	const StaticBatchGrid grid = setup.lattice.grid();
+	const float r = setup.config.teleportTargetRadiusMetres;
+	const double span = setup.lattice.chunkMetres();
+	const double unreserved = static_cast<double>(kMaxStreamSlots) - static_cast<double>(setup.gridK) * static_cast<double>(setup.gridK);
+	for (const glm::vec3& target : setup.targets)
+	{
+		const float dy = std::max({ grid.minY - target.y, 0.f, target.y - grid.maxY });
+		if (dy * dy > r * r)
+			continue;
+		const double rh = std::sqrt(static_cast<double>(r * r - dy * dy));
+		if (std::numbers::pi * (rh / span) * (rh / span) > unreserved)
+			return OGB_INVALID_ARGUMENT;
+	}
+	return ogbWorld::targetSlotsOf(setup).slotCount() > kMaxStreamSlots ? OGB_INVALID_ARGUMENT : OGB_OK;
+}
+
+StreamedStaticConfig streamedConfigOf(const ogb_world_manifest& manifest, uint32_t slots)
 {
 	StreamedStaticConfig streamed;
-	streamed.slots = manifest.grid_k * manifest.grid_k;
+	streamed.slots = slots;
 	streamed.bodiesPerSlot = manifest.bodies_per_slot;
 	streamed.layerKeys.push_back(StreamedStaticLayerKey{ terrainCategories(), terrainBlocking() });
 	return streamed;
@@ -729,12 +804,31 @@ struct ogb_peer
 	std::vector<ogb_world_chunk>               released;
 	double                                     worldStartSeconds = 0.0;
 	std::map<uint32_t, uint32_t>               backedSince;
+	uint32_t                                   startBudgetTicks = 0u;
+	ogbWorld::StartTargets                     startTargets;
+	ogbWorld::ClientStarts                     clientStarts;
 	uint32_t                                   horizonLead = 0u;
 	uint32_t                                   horizonInputDelay = 0u;
 	uint64_t                                   horizonFrames = 0u;
 	ogbCapi::StreamedChanges                   streamedChanges;
 	std::unique_ptr<ognet::BsdDatagramBackend> backend;
 	std::optional<Host>                        host;
+	double                                     lastFrameSeconds = 0.0;
+	std::array<std::optional<glm::vec3>, OGB_MAX_LOCAL_PLAYERS> scriptedAim{};
+	std::array<std::optional<simulatableBrawler::PlayerInput>, OGB_MAX_LOCAL_PLAYERS> scriptedInput{};
+	std::map<uint32_t, std::shared_ptr<ogbControls::LocalControls>> controls;
+	std::vector<ogb_pose_frame>                poseFrames;
+	std::unique_ptr<ogbPresent::PeerViz>       viz;
+	std::map<uint32_t, brawlerPresentation::BrawlerVizStates> vizStates;
+	std::size_t                                vizVolumes = 0u;
+	ogbPresent::VizInputCounts                 vizInputs;
+	ogbCamera::Settings                        cameraSettings;
+	std::array<ogbCamera::Rig, OGB_MAX_LOCAL_PLAYERS> cameraRigs{};
+	std::array<uint64_t, OGB_MAX_LOCAL_PLAYERS> cameraFrame{};
+	std::array<ogb_camera_view, OGB_MAX_LOCAL_PLAYERS> cameraViews{};
+	std::array<std::optional<glm::vec3>, OGB_MAX_LOCAL_PLAYERS> cameraForward{};
+	std::optional<QueryVolumeId>               cameraProbe;
+	float                                      cameraProbeRadius = 0.f;
 
 	bool isAuthority() const { return config.role == OGB_ROLE_AUTHORITY; }
 	bool onFrameThread() const { return std::this_thread::get_id() == frameThread; }
@@ -902,6 +996,91 @@ void logLocalPlayerChanges(const std::array<brawlerLocalPlayers::LocalPlayer, br
 	}
 }
 
+template <typename... ValuesT>
+void logWorldLine(const char* format, ValuesT... values)
+{
+	char line[320];
+	std::snprintf(line, sizeof(line), format, values...);
+	ogsimhoststd::logLine(line);
+}
+
+bool gateClientStart(ogb_peer& peer, uint32_t simId, const ogbCapi::Game::StateType& state, uint32_t authorityTick)
+{
+	if (!peer.world.has_value())
+		return true;
+	const glm::vec3 at = ogbCapi::Game::authorityStartOf(state);
+	peer.startTargets.noteWaiting(simId, at);
+	const ogbWorld::StartWait wait = peer.clientStarts.noteWaiting(simId, ogbWorld::StartWait{ peer.frames, steadySeconds() });
+	const uint64_t applied = peer.streamedChanges.appliedPosts();
+	const ogbWorld::GroundCheck ground = peer.world->groundApplied(at, applied);
+	for (const StaticBatchKey key : ground.collided)
+	{
+		if (peer.clientStarts.noteUnder(simId, key))
+			logWorldLine("[Warning][Terrain.StartUnder] simId=%u coord=%d,%d", simId, gridBatchX(key), gridBatchZ(key));
+	}
+	// ⛔G-16  docs/OgbCapi-guards.md
+	if (!ground.applied)
+		return false;
+	peer.startTargets.approve(simId, at);
+	peer.clientStarts.approve(simId, authorityTick);
+	const auto* const snapshot = peer.host->runtime().getDisplaySnapshot();
+	const uint32_t predictionTick = snapshot != nullptr ? snapshot->clock.predictionTick : 0u;
+	const uint32_t ageAtGate = predictionTick > authorityTick ? predictionTick - authorityTick : 0u;
+	logWorldLine("[Terrain.Start] simId=%u authorityTick=%u predictionTick=%u ageAtGate=%u budget=%u x=%.3f y=%.3f z=%.3f "
+		"waitedFrames=%u waitedSeconds=%.3f applied=%llu needed=%llu posted=%llu", simId, authorityTick, predictionTick, ageAtGate,
+		peer.startBudgetTicks, static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(at.z),
+		static_cast<unsigned>(peer.frames - wait.frames), steadySeconds() - wait.seconds, static_cast<unsigned long long>(applied),
+		static_cast<unsigned long long>(ground.needed), static_cast<unsigned long long>(peer.streamedChanges.posts()));
+	return true;
+}
+
+void keepListedStarts(ogb_peer& peer)
+{
+	std::set<uint32_t> listed;
+	forEachListedEntry(peer, [&listed](const ogsimnet::RosterEntry& entry) { listed.insert(entry.simId); });
+	const auto isListed = [&listed](uint32_t simId) { return listed.contains(simId); };
+	peer.startTargets.keepListed(isListed);
+	peer.clientStarts.keepListed(isListed);
+	peer.world->setStartTargets(peer.startTargets.targets());
+}
+
+std::shared_ptr<ogbControls::LocalControls> controlsOf(ogb_peer& peer, uint32_t simId)
+{
+	std::shared_ptr<ogbControls::LocalControls>& controls = peer.controls[simId];
+	if (!controls)
+		controls = std::make_shared<ogbControls::LocalControls>();
+	return controls;
+}
+
+const ogbControls::LocalControls* drivenControlsOf(const ogb_peer& peer, uint32_t simId)
+{
+	const auto controls = peer.controls.find(simId);
+	return controls != peer.controls.end() && controls->second->driven() ? controls->second.get() : nullptr;
+}
+
+Host::InputProvider localProviderOf(ogb_peer& peer, uint32_t simId)
+{
+	// ⛔G-19  docs/OgbCapi-guards.md
+	return [controls = controlsOf(peer, simId), mailbox = peer.host->mailboxProvider(simId)](const SimulationTimeStep& step,
+			   const LocalInputCache<StdTraits::PlayerInput>& localInputCache)
+	{
+		if (controls->driven())
+			return controls->stepInput(step.getTick(), localInputCache);
+		return mailbox(step, localInputCache);
+	};
+}
+
+void sweepControls(ogb_peer& peer)
+{
+	std::set<uint32_t> listed;
+	forEachListedEntry(peer, [&listed](const ogsimnet::RosterEntry& entry)
+	{
+		if (entry.isLocal())
+			listed.insert(entry.simId);
+	});
+	std::erase_if(peer.controls, [&listed](const auto& controls) { return listed.count(controls.first) == 0u; });
+}
+
 void serviceClientFrame(ogb_peer& peer)
 {
 	const std::array<brawlerLocalPlayers::LocalPlayer, brawlerLocalPlayers::kLocalPlayerCount> before = peer.localPlayers.players();
@@ -909,6 +1088,7 @@ void serviceClientFrame(ogb_peer& peer)
 	takeLocalPlayerRefusals(peer, steadySeconds());
 	listLocalPlayers(peer);
 	logLocalPlayerChanges(before, peer.localPlayers);
+	sweepControls(peer);
 	if (peer.phase == OGB_PHASE_OPENED)
 	{
 		if (const std::optional<uint32_t> own = ownSimIdOf(peer))
@@ -916,7 +1096,11 @@ void serviceClientFrame(ogb_peer& peer)
 		return;
 	}
 	peer.host->adoptRoster([&peer](uint32_t) { return StdTraits::makeSimulatable(peer.prototypeData); },
-		[&peer](uint32_t simId) { return peer.host->mailboxProvider(simId); });
+		[&peer](uint32_t simId) { return localProviderOf(peer, simId); },
+		[&peer](uint32_t simId, const ogbCapi::Game::StateType& state, uint32_t authorityTick) -> bool
+		{ return gateClientStart(peer, simId, state, authorityTick); });
+	if (peer.world.has_value())
+		keepListedStarts(peer);
 }
 
 void stopHost(ogb_peer& peer)
@@ -926,20 +1110,15 @@ void stopHost(ogb_peer& peer)
 	peer.phase = OGB_PHASE_STOPPED;
 }
 
-template <typename... ValuesT>
-void logWorldLine(const char* format, ValuesT... values)
-{
-	char line[320];
-	std::snprintf(line, sizeof(line), format, values...);
-	ogsimhoststd::logLine(line);
-}
-
 void postWorldReport(ogb_peer& peer, const ogbWorld::FrameReport& report, uint32_t tick)
 {
 	for (const ogbWorld::Change& change : report.changes)
 	{
 		const bool add = change.op == ogbWorld::ChangeOp::Add;
-		peer.streamedChanges.post(ogbCapi::StreamedChange{ add, change.batch.slot, change.shapes });
+		const uint64_t posted = peer.streamedChanges.post(ogbCapi::StreamedChange{ add, change.batch.slot, change.shapes });
+		OG_CHECK(posted == change.index,
+			"postWorldReport: every change the streamer emits is posted once, in its report order, so the post count is the "
+			"change's index and a start gate's applied post count compares with the streamer's add indices (task 76d)");
 		logWorldLine("[Terrain.Chunk] op=%s coord=%d,%d slot=%u hash=0x%016llx tick=%u nearest=%.3f", add ? "add" : "remove",
 			gridBatchX(change.batch.key), gridBatchZ(change.batch.key), change.batch.slot, static_cast<unsigned long long>(change.hash),
 			tick, static_cast<double>(change.nearest));
@@ -971,22 +1150,6 @@ uint32_t policyTickOf(ogb_peer& peer)
 	return 0u;
 }
 
-template <typename SnapshotT>
-std::optional<uint32_t> authorityAgreed(const SnapshotT& snapshot, uint32_t simId)
-{
-	const auto* const entry = snapshot.find(simId);
-	if (entry == nullptr)
-		return std::nullopt;
-	const uint32_t newest = snapshot.clock.predictionTick;
-	for (uint32_t back = 0u; back < ogsession::kSessionDisplayWindowTicks && back <= newest; ++back)
-	{
-		// ⛔G-11  docs/OgbCapi-guards.md
-		if (entry->applied.slotProvenance(newest - back) == SlotStateProvenance::AuthorityAgreedKeptPrediction)
-			return newest - back;
-	}
-	return std::nullopt;
-}
-
 void noteHorizon(ogb_peer& peer)
 {
 	const auto* const snapshot = peer.host->runtime().getDisplaySnapshot();
@@ -1007,7 +1170,7 @@ void noteHorizon(ogb_peer& peer)
 }
 
 void countBody(ogb_peer& peer, std::map<uint32_t, uint32_t>& counted, uint32_t simId, const glm::vec3& position, uint32_t tick,
-	std::optional<uint32_t> agreed, std::vector<ogbWorld::CountedBody>& bodies)
+	std::vector<ogbWorld::CountedBody>& bodies)
 {
 	if (const auto known = peer.backedSince.find(simId); known != peer.backedSince.end())
 	{
@@ -1016,13 +1179,33 @@ void countBody(ogb_peer& peer, std::map<uint32_t, uint32_t>& counted, uint32_t s
 	else
 	{
 		counted.emplace(simId, tick);
-		char agreedText[16] = "none";
-		if (agreed.has_value())
-			std::snprintf(agreedText, sizeof(agreedText), "%u", *agreed);
-		logWorldLine("[Terrain.Body] simId=%u counted tick=%u x=%.3f y=%.3f z=%.3f agreed=%s", simId, tick,
-			static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z), agreedText);
+		logWorldLine("[Terrain.Body] simId=%u counted tick=%u x=%.3f y=%.3f z=%.3f role=%s", simId, tick,
+			static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z),
+			peer.isAuthority() ? "authority" : "client");
 	}
 	bodies.push_back(ogbWorld::CountedBody{ simId, position });
+	if (!peer.isAuthority())
+	{
+		// ⛔G-17  docs/OgbCapi-guards.md
+		if (peer.startTargets.counted(simId))
+			logWorldLine("[Terrain.StartReleased] simId=%u tick=%u", simId, tick);
+	}
+}
+
+void noteRegistered(ogb_peer& peer, uint32_t simId, uint32_t tick)
+{
+	const ogbWorld::Appearance appearance = peer.clientStarts.appeared(simId);
+	if (!appearance.first)
+		return;
+	OG_CHECK(appearance.startTick.has_value(),
+		"policyBodies: every client brawler is started by the gate (76b, 76d), so a brawler's first appearance in the display "
+		"snapshot has the authority tick its start was approved at");
+	const uint32_t started = *appearance.startTick;
+	const uint32_t age = tick > started ? tick - started : 0u;
+	logWorldLine("[Terrain.Registered] simId=%u tick=%u authorityTick=%u age=%u budget=%u", simId, tick, started, age,
+		peer.startBudgetTicks);
+	if (age > peer.startBudgetTicks)
+		logWorldLine("[Warning][Terrain.StartBudget] simId=%u age=%u budget=%u", simId, age, peer.startBudgetTicks);
 }
 
 std::vector<ogbWorld::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
@@ -1034,22 +1217,22 @@ std::vector<ogbWorld::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
 		for (const auto& [simId, pose] : peer.host->renderSink().poses())
 		{
 			if (pose.applied)
-				countBody(peer, counted, simId, pose.position, tick, std::nullopt, bodies);
+				countBody(peer, counted, simId, pose.position, tick, bodies);
 		}
 	}
 	// ⛔G-08  docs/OgbCapi-guards.md
 	else if (const auto* const snapshot = peer.host->runtime().getDisplaySnapshot())
 	{
+		std::set<uint32_t> present;
 		for (std::size_t index = 0u; index < snapshot->entryCount; ++index)
 		{
 			const auto& entry = snapshot->entries[index];
-			const std::optional<uint32_t> agreed = authorityAgreed(*snapshot, entry.simId);
-			// ⛔G-09  docs/OgbCapi-guards.md
-			if (!peer.backedSince.contains(entry.simId) && !agreed.has_value())
-				continue;
+			present.insert(entry.simId);
+			noteRegistered(peer, entry.simId, snapshot->clock.predictionTick);
 			const glm::vec3 position = entry.vizState.getState().template get<brawlerMovementSimulation::State>().bodyState.position;
-			countBody(peer, counted, entry.simId, position, tick, agreed, bodies);
+			countBody(peer, counted, entry.simId, position, tick, bodies);
 		}
+		peer.clientStarts.keepPresent([&present](uint32_t simId) { return present.contains(simId); });
 	}
 	peer.backedSince = std::move(counted);
 	return bodies;
@@ -1083,14 +1266,23 @@ void logWorldStart(const ogb_peer& peer)
 	const ogb_world_manifest& manifest = *peer.manifest;
 	const float killPlane = simKillPlaneOf(peer.config, &manifest).value_or(0.f);
 	logWorldLine("[Terrain.World] role=%s cells=%u spacing=%.3f origin=%.3f,%.3f heights=%.3f..%.3f encoding=%s K=%u slots=%u "
-		"bodiesPerSlot=%u targets=%zu startSet=%zu killPlane=%.3f",
+		"bodiesPerSlot=%u targets=%zu startSet=%zu killPlane=%.3f reserved=%u",
 		peer.isAuthority() ? "authority" : "client", manifest.cells_per_chunk, static_cast<double>(manifest.spacing),
 		manifest.lattice_origin_x, manifest.lattice_origin_z, static_cast<double>(manifest.min_height),
 		static_cast<double>(manifest.max_height), manifest.height_encoding == OGB_HEIGHTS_U16 ? "u16" : "f32", manifest.grid_k,
 		peer.world->slotCount(), manifest.bodies_per_slot, setup.targets.size(), peer.world->wanted().size(),
-		static_cast<double>(killPlane));
+		static_cast<double>(killPlane), peer.world->reservedCount());
+	for (std::size_t index = 0u; index < setup.targets.size(); ++index)
+	{
+		const glm::vec3& target = setup.targets[index];
+		logWorldLine("[Terrain.Target] index=%zu x=%.4f y=%.4f z=%.4f held=%u", index, static_cast<double>(target.x),
+			static_cast<double>(target.y), static_cast<double>(target.z), peer.world->heldCount(index));
+	}
 	HostLine guardLine;
 	ogsimhoststd::logLine(formatStaticStreamGuardLine(guardLine, setup.guard, setup.config));
+	logWorldLine("[Terrain.StartLimit] aMax=%u target=%.3f G=%.3f vMax=%.3f tickSeconds=%.6f span=%.3f", peer.startBudgetTicks,
+		static_cast<double>(setup.config.teleportTargetRadiusMetres), static_cast<double>(setup.guard.guardMetres),
+		static_cast<double>(setup.guard.vMax), setup.guard.tickSeconds, setup.lattice.chunkMetres());
 	const float reach = std::max(std::fabs(setup.lattice.simHeight(manifest.min_height)), std::fabs(setup.lattice.simHeight(manifest.max_height)));
 	if (reach > kSeamHeightMetres)
 	{
@@ -1121,6 +1313,334 @@ ogb_status checkRequestable(const ogb_peer& peer)
 	if (peer.phase != OGB_PHASE_OPENED && peer.phase != OGB_PHASE_STARTED)
 		return OGB_BAD_STATE;
 	return peer.linkState == OGB_LINK_CONNECTED ? OGB_OK : OGB_NOT_CONNECTED;
+}
+
+struct ScriptedLocalInput
+{
+	glm::vec3 aim{ simFrame::kForward };
+	simulatableBrawler::PlayerInput live = simulatableBrawler::getZeroPlayerInput();
+
+	bool hasInputComponent() const { return true; }
+	glm::vec3 buildAimDirection() const { return aim; }
+	simulatableBrawler::PlayerInput buildLatestVisualizationInput() const { return live; }
+};
+
+struct DrivenLocalInput
+{
+	const ogbControls::LocalControls* controls = nullptr;
+
+	bool hasInputComponent() const { return controls->hasInputComponent(); }
+	glm::vec3 buildAimDirection() const { return controls->buildAimDirection(); }
+	simulatableBrawler::PlayerInput buildLatestVisualizationInput() const { return controls->visualizationInput(); }
+};
+
+template <typename RuntimeT>
+struct VizSession
+{
+	RuntimeT& session;
+
+	bool hasGameThreadVizWorld() const { return session.getManager().has_value() && session.runsPrediction(); }
+	const RuntimeT& runtime() const { return session; }
+	auto& editVizQuery() { return session.editVizQuery(); }
+	const auto& getVizReader() const { return session.getVizReader(); }
+};
+
+std::optional<uint8_t> localIndexOfSim(const ogb_peer& peer, uint32_t simId)
+{
+	if (peer.isAuthority() || simId == 0u)
+		return std::nullopt;
+	if (const auto listed = peer.localIndexOf.find(simId); listed != peer.localIndexOf.end())
+		return listed->second;
+	if (simId == peer.ownSimId)
+		return brawlerLocalPlayers::kPrimaryIndex;
+	return std::nullopt;
+}
+
+std::optional<brawlerPresentation::BrawlerPoseFrame> poseFrameFor(ogb_peer& peer, uint32_t simId, const glm::vec3& presentedRoot)
+{
+	if (const ogbControls::LocalControls* const controls = drivenControlsOf(peer, simId);
+		controls != nullptr && localIndexOfSim(peer, simId).has_value())
+		return brawlerPresentation::poseFrameOf(peer.host->runtime(), static_cast<SimCharacterId>(simId), presentedRoot, controls);
+	std::optional<ScriptedLocalInput> localInput;
+	if (const std::optional<uint8_t> localIndex = localIndexOfSim(peer, simId);
+		localIndex.has_value() && *localIndex < OGB_MAX_LOCAL_PLAYERS && peer.scriptedAim[*localIndex].has_value())
+		localInput = ScriptedLocalInput{ *peer.scriptedAim[*localIndex] };
+	return brawlerPresentation::poseFrameOf(peer.host->runtime(), static_cast<SimCharacterId>(simId), presentedRoot,
+		localInput.has_value() ? &*localInput : static_cast<const ScriptedLocalInput*>(nullptr));
+}
+
+ogb_pose_frame poseFrameRecord(const brawlerPresentation::BrawlerPoseFrame& frame)
+{
+	ogb_pose_frame record{};
+	record.sim_id = toStorageKey(frame.simId);
+	record.tint_index = frame.tintIndex;
+	record.flags = frame.flags;
+	record.machine_state = static_cast<uint32_t>(frame.machineState);
+	record.active_attack_sequence = frame.activeAttackSequence;
+	record.root[0] = frame.rootPosition.x;
+	record.root[1] = frame.rootPosition.y;
+	record.root[2] = frame.rootPosition.z;
+	record.facing[0] = frame.facing.x;
+	record.facing[1] = frame.facing.y;
+	record.facing[2] = frame.facing.z;
+	record.facing[3] = frame.facing.w;
+	record.guard_up[0] = frame.guardUp.x;
+	record.guard_up[1] = frame.guardUp.y;
+	record.guard_up[2] = frame.guardUp.z;
+	return record;
+}
+
+void stageControls(ogb_peer& peer)
+{
+	if (std::none_of(peer.controls.begin(), peer.controls.end(), [](const auto& controls) { return controls.second->driven(); }))
+		return;
+	const double sampledSeconds = steadySeconds();
+	const std::map<uint32_t, ogsimhoststd::Pose> poses = peer.host->renderSink().poses();
+	for (const auto& [simId, controls] : peer.controls)
+	{
+		if (!controls->driven())
+			continue;
+		const std::optional<uint8_t> localIndex = localIndexOfSim(peer, simId);
+		const std::optional<glm::vec3> camForward =
+			localIndex.has_value() && *localIndex < OGB_MAX_LOCAL_PLAYERS ? peer.cameraForward[*localIndex] : std::nullopt;
+		std::optional<glm::vec3> planePoint;
+		std::optional<glm::vec3> groundUp;
+		if (const auto pose = poses.find(simId); pose != poses.end() && pose->second.applied)
+		{
+			planePoint = pose->second.position;
+			if (const std::optional<brawlerPresentation::BrawlerPoseFrame> frame = brawlerPresentation::poseFrameOf(
+					peer.host->runtime(), static_cast<SimCharacterId>(simId), *planePoint, static_cast<const ScriptedLocalInput*>(nullptr)))
+				groundUp = frame->guardUp;
+		}
+		controls->stage(camForward, [&](const std::optional<ogbControls::CursorRay>& ray)
+			{ return ogbControls::mouseAimOnPresentedGround(ray, planePoint, groundUp); }, sampledSeconds);
+		controls->publish();
+	}
+}
+
+std::optional<QueryVolumeId> registerTargetVolume(ogb_peer& peer, uint32_t simId)
+{
+	auto& runtime = peer.host->runtime();
+	using Runtime = std::remove_reference_t<decltype(runtime)>;
+	const ogsimhoststd::EntityPolicy::Handle handle{};
+	const uint64_t key = ogsimhoststd::EntityPolicy::bodyKeyOf(ogsimhoststd::EntityPolicy::entityKeyOf(handle, simId));
+	const std::optional<uint32_t> slot = runtime.physicsSlotFor(key, toStorageKey(static_cast<SimCharacterId>(simId)));
+	if (!slot.has_value())
+		return std::nullopt;
+	const QueryVolumeDescriptor descriptor{ SphereGeometry{ peer.prototypeData.m_attackCircle.getOuterRadius() * 2.f },
+		collisionCategory::bodyAndGuard, glm::mat4(1.f), collisionCategory::queryRouting };
+	return runtime.registerVizVolume(descriptor,
+		typename Runtime::BodyRequest{ key, ogsimhoststd::EntityPolicy::debugNameOf(handle, simId), false, slot, &runtime.editStaticData() },
+		[](uint32_t) {});
+}
+
+brawlerPresentation::BrawlerVizStates* vizStatesFor(ogb_peer& peer, uint32_t simId)
+{
+	if (const auto found = peer.vizStates.find(simId); found != peer.vizStates.end())
+		return &found->second;
+	// ⛔G-21  docs/OgbCapi-guards.md
+	const std::optional<QueryVolumeId> volume = registerTargetVolume(peer, simId);
+	if (!volume.has_value())
+		return nullptr;
+	++peer.vizVolumes;
+	const std::vector<QueryVolumeId> volumes{ *volume };
+	brawlerPresentation::BrawlerVizStates& states = peer.vizStates[simId];
+	states.target.emplace(volumes);
+	states.aim.emplace();
+	states.blockPrediction.emplace(volumes);
+	return &states;
+}
+
+void visualizeBrawlers(ogb_peer& peer, float frameSeconds)
+{
+	auto& runtime = peer.host->runtime();
+	VizSession<std::remove_reference_t<decltype(runtime)>> session{ runtime };
+	if (!session.hasGameThreadVizWorld())
+		return;
+	if (!peer.viz)
+		peer.viz = std::make_unique<ogbPresent::PeerViz>();
+	std::array<uint32_t, OGB_MAX_BRAWLERS> listed{};
+	std::size_t listedCount = 0u;
+	forEachListedEntry(peer, [&](const ogsimnet::RosterEntry& entry)
+	{
+		if (entry.simId != 0u && listedCount < listed.size())
+			listed[listedCount++] = entry.simId;
+	});
+	std::sort(listed.begin(), listed.begin() + static_cast<std::ptrdiff_t>(listedCount));
+	std::erase_if(peer.vizStates, [&](const auto& states)
+		{ return std::find(listed.begin(), listed.begin() + static_cast<std::ptrdiff_t>(listedCount), states.first) == listed.begin() + static_cast<std::ptrdiff_t>(listedCount); });
+
+	const brawlerPresentation::PresentationOptions options{};
+	ogbPresent::PeerViz& viz = *peer.viz;
+	viz.begin();
+	for (std::size_t index = 0u; index < listedCount; ++index)
+	{
+		const uint32_t simId = listed[index];
+		const unsigned int ownKey = toStorageKey(static_cast<SimCharacterId>(simId));
+		if (runtime.findDisplayVizState(ownKey) == nullptr)
+			continue;
+		brawlerPresentation::BrawlerVizStates* const states = vizStatesFor(peer, simId);
+		if (states == nullptr)
+			continue;
+		const std::optional<uint8_t> localIndex = localIndexOfSim(peer, simId);
+		if (const ogbControls::LocalControls* const controls = drivenControlsOf(peer, simId); controls != nullptr && localIndex.has_value())
+		{
+			const DrivenLocalInput local{ controls };
+			viz.visualize(session, ownKey, &local, peer.prototypeData, *states, options, frameSeconds);
+			++peer.vizInputs.driven;
+		}
+		else if (localIndex.has_value() && *localIndex < OGB_MAX_LOCAL_PLAYERS && peer.scriptedInput[*localIndex].has_value())
+		{
+			const ScriptedLocalInput local{ peer.scriptedInput[*localIndex]->aimDirection, *peer.scriptedInput[*localIndex] };
+			viz.visualize(session, ownKey, &local, peer.prototypeData, *states, options, frameSeconds);
+			++peer.vizInputs.scripted;
+		}
+		else
+		{
+			viz.visualize(session, ownKey, static_cast<const ScriptedLocalInput*>(nullptr), peer.prototypeData, *states, options,
+				frameSeconds);
+			++peer.vizInputs.none;
+		}
+	}
+	viz.end(frameSeconds);
+}
+
+const brawlerModel::BrawlerModel& sharedBrawlerModel()
+{
+	// ⛔G-15  docs/OgbCapi-guards.md
+	static const brawlerModel::BrawlerModel model = []
+	{
+		const StdTraits::StaticData data = StdTraits::makeStaticData();
+		return brawlerModel::buildBrawlerModel(humanoidVisualizationDefaults::buildDefault(),
+			data.m_movementStaticData.capsuleHalfHeight, data.m_movementStaticData.rideHeight);
+	}();
+	return model;
+}
+
+ogb_camera_settings cameraSettingsRecord(const ogbCamera::Settings& settings)
+{
+	const dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.orbit;
+	ogb_camera_settings record{};
+	record.struct_size = sizeof(ogb_camera_settings);
+	record.abi_version = OGB_ABI_VERSION;
+	record.iso_pitch_deg = settings.isoPitchDeg;
+	record.iso_yaw_deg = settings.isoYawDeg;
+	record.mouse_degrees_per_unit = orbit.mouseDegreesPerUnit;
+	record.stick_deadzone = orbit.stickDeadzone;
+	record.stick_exponent = orbit.stickExponent;
+	record.stick_yaw_deg_per_sec = orbit.stickYawDegPerSec;
+	record.stick_pitch_deg_per_sec = orbit.stickPitchDegPerSec;
+	record.pitch_min_deg = orbit.pitchMinDeg;
+	record.pitch_max_deg = orbit.pitchMaxDeg;
+	record.pull_yaw_degrees_per_e_fold = orbit.pullYawDegreesPerEFold;
+	record.pull_max_deg_per_sec = orbit.pullMaxDegPerSec;
+	record.dominance_ratio = orbit.dominanceRatio;
+	record.vertical_intent_deg_per_sec = orbit.verticalIntentDegPerSec;
+	record.vertical_holdoff_seconds = orbit.verticalHoldoffSeconds;
+	record.invert_mouse_x = settings.invertMouseX ? 1u : 0u;
+	record.invert_mouse_y = orbit.invertMouseY ? 1u : 0u;
+	record.invert_stick_y = orbit.invertStickY ? 1u : 0u;
+	record.mouse_sens = orbit.mouseSens;
+	record.stick_sens = orbit.stickSens;
+	record.boom_length_at_target_pitch_cm = orbit.boomLengthAtTargetPitch;
+	record.boom_length_at_horizon_cm = orbit.boomLengthAtHorizon;
+	record.fov_deg = orbit.fovDeg;
+	record.fov_axis = static_cast<uint32_t>(orbit.fovAxis);
+	record.fov_deg_at_horizon = orbit.fovDegAtHorizon;
+	record.return_deg_per_sec = orbit.returnDegPerSec;
+	record.slope_pitch_min_deg = orbit.slopePitchMinDeg;
+	record.slope_pitch_max_deg = orbit.slopePitchMaxDeg;
+	record.slope_yaw_deg_per_sec = orbit.slopeYawDegPerSec;
+	record.slope_yaw_dwell_seconds = orbit.slopeYawDwellSeconds;
+	record.slope_yaw_ease_seconds = orbit.slopeYawEaseSeconds;
+	record.slope_yaw_accel_deg_per_sec2 = orbit.slopeYawAccelDegPerSec2;
+	record.probe_radius_metres = settings.probeRadiusMetres;
+	record.collision_test = settings.collisionTest ? 1u : 0u;
+	return record;
+}
+
+std::optional<ogbCamera::Settings> cameraSettingsOf(const ogb_camera_settings& record)
+{
+	const float values[] = { record.iso_pitch_deg, record.iso_yaw_deg, record.mouse_degrees_per_unit, record.stick_deadzone,
+		record.stick_exponent, record.stick_yaw_deg_per_sec, record.stick_pitch_deg_per_sec, record.pitch_min_deg,
+		record.pitch_max_deg, record.pull_yaw_degrees_per_e_fold, record.pull_max_deg_per_sec, record.dominance_ratio,
+		record.vertical_intent_deg_per_sec, record.vertical_holdoff_seconds, record.mouse_sens, record.stick_sens,
+		record.boom_length_at_target_pitch_cm, record.boom_length_at_horizon_cm, record.fov_deg, record.fov_deg_at_horizon,
+		record.return_deg_per_sec, record.slope_pitch_min_deg, record.slope_pitch_max_deg, record.slope_yaw_deg_per_sec,
+		record.slope_yaw_dwell_seconds, record.slope_yaw_ease_seconds, record.slope_yaw_accel_deg_per_sec2,
+		record.probe_radius_metres };
+	for (const float value : values)
+	{
+		if (!std::isfinite(value))
+			return std::nullopt;
+	}
+	if (record.invert_mouse_x > 1u || record.invert_mouse_y > 1u || record.invert_stick_y > 1u || record.collision_test > 1u
+		|| record.fov_axis > OGB_FOV_AXIS_SHORTER)
+		return std::nullopt;
+	if (!(record.probe_radius_metres > 0.f) || !(record.boom_length_at_target_pitch_cm > 0.f)
+		|| !(record.boom_length_at_horizon_cm > 0.f) || !(record.fov_deg > 0.f && record.fov_deg < 180.f)
+		|| !(record.fov_deg_at_horizon > 0.f && record.fov_deg_at_horizon < 180.f) || !(record.stick_deadzone >= 0.f && record.stick_deadzone < 1.f))
+		return std::nullopt;
+	ogbCamera::Settings settings;
+	dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.orbit;
+	settings.isoPitchDeg = record.iso_pitch_deg;
+	settings.isoYawDeg = record.iso_yaw_deg;
+	orbit.mouseDegreesPerUnit = record.mouse_degrees_per_unit;
+	orbit.stickDeadzone = record.stick_deadzone;
+	orbit.stickExponent = record.stick_exponent;
+	orbit.stickYawDegPerSec = record.stick_yaw_deg_per_sec;
+	orbit.stickPitchDegPerSec = record.stick_pitch_deg_per_sec;
+	orbit.pitchMinDeg = record.pitch_min_deg;
+	orbit.pitchMaxDeg = record.pitch_max_deg;
+	orbit.pullYawDegreesPerEFold = record.pull_yaw_degrees_per_e_fold;
+	orbit.pullMaxDegPerSec = record.pull_max_deg_per_sec;
+	orbit.dominanceRatio = record.dominance_ratio;
+	orbit.verticalIntentDegPerSec = record.vertical_intent_deg_per_sec;
+	orbit.verticalHoldoffSeconds = record.vertical_holdoff_seconds;
+	settings.invertMouseX = record.invert_mouse_x != 0u;
+	orbit.invertMouseY = record.invert_mouse_y != 0u;
+	orbit.invertStickY = record.invert_stick_y != 0u;
+	orbit.mouseSens = record.mouse_sens;
+	orbit.stickSens = record.stick_sens;
+	orbit.boomLengthAtTargetPitch = record.boom_length_at_target_pitch_cm;
+	orbit.boomLengthAtHorizon = record.boom_length_at_horizon_cm;
+	orbit.fovDeg = record.fov_deg;
+	orbit.fovAxis = dAttackCameraBehaviour::fovAxisFromConsoleValue(static_cast<int>(record.fov_axis));
+	orbit.fovDegAtHorizon = record.fov_deg_at_horizon;
+	orbit.returnDegPerSec = record.return_deg_per_sec;
+	orbit.slopePitchMinDeg = record.slope_pitch_min_deg;
+	orbit.slopePitchMaxDeg = record.slope_pitch_max_deg;
+	orbit.slopeYawDegPerSec = record.slope_yaw_deg_per_sec;
+	orbit.slopeYawDwellSeconds = record.slope_yaw_dwell_seconds;
+	orbit.slopeYawEaseSeconds = record.slope_yaw_ease_seconds;
+	orbit.slopeYawAccelDegPerSec2 = record.slope_yaw_accel_deg_per_sec2;
+	settings.probeRadiusMetres = record.probe_radius_metres;
+	settings.collisionTest = record.collision_test != 0u;
+	return settings;
+}
+
+void writeCameraView(const ogbCamera::View& view, uint32_t simId, ogb_camera_view& out)
+{
+	out.mode = OGB_CAMERA_SOLO;
+	out.flags = view.collided ? OGB_CAMERA_COLLIDED : 0u;
+	out.sim_id = simId;
+	out.vertical_fov = view.verticalFovRadians;
+	out.horizontal_fov_deg = view.horizontalFovDeg;
+	out.boom_length_metres = view.boomLengthMetres;
+	out.view_pitch_deg = view.viewPitchDeg;
+	out.view_yaw_deg = view.viewYawDeg;
+	const glm::vec3* const points[] = { &view.pivot, &view.eye, &view.desiredEye };
+	float* const targets[] = { out.pivot, out.eye, out.desired_eye };
+	for (std::size_t index = 0u; index < 3u; ++index)
+	{
+		targets[index][0] = points[index]->x;
+		targets[index][1] = points[index]->y;
+		targets[index][2] = points[index]->z;
+	}
+	out.rotation[0] = view.rotation.x;
+	out.rotation[1] = view.rotation.y;
+	out.rotation[2] = view.rotation.z;
+	out.rotation[3] = view.rotation.w;
 }
 } // namespace
 
@@ -1193,6 +1713,8 @@ extern "C" ogb_status ogb_peer_config_world_identity(const ogb_peer_config* conf
 		return valid;
 	if (const ogb_status range = validateWorldRange(*config, *manifest); range != OGB_OK)
 		return range;
+	if (const ogb_status slots = validateWorldSlots(*config, *manifest); slots != OGB_OK)
+		return slots;
 	const std::array<uint8_t, OGB_WORLD_IDENTITY_BYTES> identity = worldIdentityOf(*config, manifest);
 	std::memcpy(out_identity, identity.data(), identity.size());
 	return OGB_OK;
@@ -1213,6 +1735,8 @@ ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* m
 			return valid;
 		if (const ogb_status range = validateWorldRange(*config, *manifest); range != OGB_OK)
 			return range;
+		if (const ogb_status slots = validateWorldSlots(*config, *manifest); slots != OGB_OK)
+			return slots;
 	}
 	const std::optional<ognet::Address> bindAddress = addressOf(config->bind_address, 0u);
 	if (!bindAddress.has_value())
@@ -1235,13 +1759,21 @@ ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* m
 		peer->manifest = *manifest;
 		peer->anchorRange.emplace(static_cast<double>(anchorRangeOf(*manifest)));
 		peer->world.emplace(streamerSetupOf(*config, *manifest, peer->prototypeData));
-		peer->streamedChanges.configure(streamedConfigOf(*manifest));
+		const ogbWorld::StreamerSetup& setup = peer->world->setup();
+		OG_CHECK(static_cast<double>(setup.guard.vMax) * setup.guard.tickSeconds > 0.0,
+			"createPeer: a brawler moves a positive distance per tick (vMax * tickSeconds > 0), so the start budget is finite");
+		OG_CHECK(setup.config.teleportTargetRadiusMetres >= setup.guard.guardMetres,
+			"createPeer: the target radius is at least G, as staticStreamConfig derives it, so the start budget is not negative");
+		peer->startBudgetTicks = ogbWorld::startBudgetTicks(setup.guard, setup.config);
+		peer->streamedChanges.configure(streamedConfigOf(*manifest, peer->world->slotCount()));
 	}
 	const ognet::Role role = peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client;
 	peer->backend = std::make_unique<ognet::BsdDatagramBackend>(ogsimhoststd::udpBackendOptions(role, *bindAddress));
 	ogbCapi::t_capturingChanges = &peer->streamedChanges;
 	peer->host.emplace(*peer->backend, endpointConfigOf(*config, manifest), gameConfigOf(*config, manifest));
 	ogbCapi::t_capturingChanges = nullptr;
+	if (!peer->isAuthority())
+		peer->host->startClientsAtAuthority();
 	if (peer->world.has_value())
 		logWorldStart(*peer);
 	*out_peer = peer;
@@ -1313,11 +1845,8 @@ extern "C" ogb_status ogb_peer_start_session(ogb_peer* peer)
 	// ⛔G-06  docs/OgbCapi-guards.md
 	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config, peer->world.has_value()), deskConfigOf(peer->config));
 	peer->streamedChanges.drainOnOwnerThread();
-	if (!peer->isAuthority())
-	{
-		peer->host->addEntity(Entity{ peer->ownSimId, kInvalidSimConnection, true, StdTraits::makeSimulatable(peer->prototypeData),
-			peer->host->mailboxProvider(peer->ownSimId) });
-	}
+	// ⛔G-18  docs/OgbCapi-guards.md
+
 	peer->phase = OGB_PHASE_STARTED;
 	return OGB_OK;
 }
@@ -1333,11 +1862,18 @@ extern "C" ogb_status ogb_peer_frame(ogb_peer* peer, double frame_delta_seconds)
 	const ogsimhoststd::PeerScope scope(peer->context);
 	if (peer->isAuthority())
 		countAuthorityConnections(*peer);
+	// ⛔G-20  docs/OgbCapi-guards.md
+	if (!peer->isAuthority() && peer->phase == OGB_PHASE_STARTED)
+		stageControls(*peer);
 	peer->host->frame(frame_delta_seconds);
+	peer->lastFrameSeconds = frame_delta_seconds;
 	if (!peer->isAuthority())
 		serviceClientFrame(*peer);
 	if (peer->phase == OGB_PHASE_STARTED)
+	{
 		serviceWorld(*peer);
+		visualizeBrawlers(*peer, static_cast<float>(frame_delta_seconds));
+	}
 	++peer->frames;
 	return OGB_OK;
 }
@@ -1569,6 +2105,8 @@ extern "C" ogb_status ogb_peer_set_scripted_input(ogb_peer* peer, uint32_t local
 	synced.triggeredActionId = input->triggered_action_id;
 	synced.flags = input->flags;
 	peer->host->postInput(simId, synced);
+	peer->scriptedAim[local_index] = synced.aimDirection;
+	peer->scriptedInput[local_index] = synced;
 	return OGB_OK;
 }
 
@@ -1578,13 +2116,69 @@ extern "C" ogb_status ogb_peer_set_controls(ogb_peer* peer, uint32_t local_index
 		return entered;
 	if (controls == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(controls->struct_size, controls->abi_version, sizeof(ogb_controls)); prefix != OGB_OK)
+	if (const ogb_status prefix = checkReservedListPrefix(controls->struct_size, controls->abi_version, sizeof(ogb_controls));
+		prefix != OGB_OK)
 		return prefix;
 	if (const ogb_status index = checkLocalIndex(local_index); index != OGB_OK)
 		return index;
+	if (!ogbControls::valid(*controls))
+		return OGB_INVALID_ARGUMENT;
 	if (const ogb_status role = checkInputRole(*peer); role != OGB_OK)
 		return role;
-	return OGB_NOT_IMPLEMENTED;
+	if (peer->phase != OGB_PHASE_OPENED && peer->phase != OGB_PHASE_STARTED)
+		return OGB_BAD_STATE;
+	uint32_t simId = peer->ownSimId;
+	if (local_index == brawlerLocalPlayers::kPrimaryIndex)
+	{
+		if (simId == 0u)
+			return OGB_NOT_READY;
+	}
+	else
+	{
+		const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[local_index];
+		if (player.state != brawlerLocalPlayers::State::Live)
+		{
+			++peer->inputsDropped;
+			return OGB_OK;
+		}
+		simId = static_cast<uint32_t>(player.simId);
+	}
+	controlsOf(*peer, simId)->apply(*controls);
+	return OGB_OK;
+}
+
+ogbControls::LocalControls* ogbControls::localControlsOf(ogb_peer* peer, uint32_t localIndex)
+{
+	if (enter(peer) != OGB_OK || localIndex >= OGB_MAX_LOCAL_PLAYERS)
+		return nullptr;
+	uint32_t simId = peer->ownSimId;
+	if (localIndex != brawlerLocalPlayers::kPrimaryIndex)
+	{
+		const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[localIndex];
+		simId = player.state == brawlerLocalPlayers::State::Live ? static_cast<uint32_t>(player.simId) : 0u;
+	}
+	const auto controls = peer->controls.find(simId);
+	return simId != 0u && controls != peer->controls.end() ? controls->second.get() : nullptr;
+}
+
+const ogbPresent::PeerViz* ogbPresent::peerVizOf(ogb_peer* peer)
+{
+	return enter(peer) == OGB_OK ? peer->viz.get() : nullptr;
+}
+
+std::size_t ogbPresent::vizStateCountOf(ogb_peer* peer)
+{
+	return enter(peer) == OGB_OK ? peer->vizStates.size() : 0u;
+}
+
+std::size_t ogbPresent::vizVolumeCountOf(ogb_peer* peer)
+{
+	return enter(peer) == OGB_OK ? peer->vizVolumes : 0u;
+}
+
+ogbPresent::VizInputCounts ogbPresent::vizInputCountsOf(ogb_peer* peer)
+{
+	return enter(peer) == OGB_OK ? peer->vizInputs : VizInputCounts{};
 }
 
 extern "C" ogb_status ogb_peer_present(ogb_peer* peer, ogb_present* out_present)
@@ -1593,29 +2187,201 @@ extern "C" ogb_status ogb_peer_present(ogb_peer* peer, ogb_present* out_present)
 		return entered;
 	if (out_present == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(out_present->struct_size, out_present->abi_version, sizeof(ogb_present)); prefix != OGB_OK)
+	const std::size_t size = out_present->struct_size == kPresentBeforeDrawListBytes ? kPresentBeforeDrawListBytes : sizeof(ogb_present);
+	if (const ogb_status prefix = checkReservedListPrefix(out_present->struct_size, out_present->abi_version, size); prefix != OGB_OK)
 		return prefix;
-	return OGB_NOT_IMPLEMENTED;
+	if (out_present->element_size != sizeof(ogb_pose_frame))
+		return OGB_BAD_SIZE;
+	if (size == sizeof(ogb_present))
+	{
+		std::memset(reinterpret_cast<unsigned char*>(out_present) + kPresentBeforeDrawListBytes, 0,
+			sizeof(ogb_present) - kPresentBeforeDrawListBytes);
+		if (peer->viz && peer->phase == OGB_PHASE_STARTED)
+			peer->viz->writeView(*out_present);
+	}
+	peer->poseFrames.clear();
+	if (peer->phase == OGB_PHASE_STARTED)
+	{
+		const ogsimhoststd::PeerScope scope(peer->context);
+		for (const auto& [simId, pose] : peer->host->renderSink().poses())
+		{
+			if (!pose.applied)
+				continue;
+			if (const std::optional<brawlerPresentation::BrawlerPoseFrame> frame = poseFrameFor(*peer, simId, pose.position))
+				peer->poseFrames.push_back(poseFrameRecord(*frame));
+		}
+	}
+	out_present->poses = peer->poseFrames.data();
+	out_present->pose_count = static_cast<uint32_t>(peer->poseFrames.size());
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_humanoid_model(ogb_humanoid_model_data* out_model)
 {
 	if (out_model == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(out_model->struct_size, out_model->abi_version, sizeof(ogb_humanoid_model_data));
+	if (const ogb_status prefix = checkReservedListPrefix(out_model->struct_size, out_model->abi_version, sizeof(ogb_humanoid_model_data));
 		prefix != OGB_OK)
 		return prefix;
-	return OGB_NOT_IMPLEMENTED;
+	if (out_model->reserved0 != 0u)
+		return OGB_INVALID_ARGUMENT;
+	const brawlerModel::BrawlerModel& model = sharedBrawlerModel();
+	out_model->positions = &model.positions.front().x;
+	out_model->normals = &model.normals.front().x;
+	out_model->uvs = &model.uvs.front().x;
+	out_model->tangents = &model.tangents.front().x;
+	out_model->indices = model.indices.data();
+	out_model->vertex_count = static_cast<uint32_t>(model.positions.size());
+	out_model->index_count = static_cast<uint32_t>(model.indices.size());
+	out_model->root_to_model_offset[0] = model.rootToModelOffset.x;
+	out_model->root_to_model_offset[1] = model.rootToModelOffset.y;
+	out_model->root_to_model_offset[2] = model.rootToModelOffset.z;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_palette(ogb_palette_data* out_palette)
 {
 	if (out_palette == nullptr)
 		return OGB_INVALID_ARGUMENT;
-	if (const ogb_status prefix = checkPrefix(out_palette->struct_size, out_palette->abi_version, sizeof(ogb_palette_data));
+	if (const ogb_status prefix = checkReservedListPrefix(out_palette->struct_size, out_palette->abi_version, sizeof(ogb_palette_data));
 		prefix != OGB_OK)
 		return prefix;
-	return OGB_NOT_IMPLEMENTED;
+	if (out_palette->reserved0 != 0u)
+		return OGB_INVALID_ARGUMENT;
+	out_palette->tint_count = OGB_PALETTE_TINT_COUNT;
+	out_palette->viz_color_count = OGB_PALETTE_VIZ_COLOR_COUNT;
+	for (uint32_t index = 0u; index < OGB_PALETTE_TINT_COUNT; ++index)
+	{
+		const vizPalette::LinearColor& tint = vizPalette::kBrawlerPalette[index];
+		out_palette->tints[index][0] = tint.r;
+		out_palette->tints[index][1] = tint.g;
+		out_palette->tints[index][2] = tint.b;
+		out_palette->tints[index][3] = tint.a;
+	}
+	for (uint32_t index = 0u; index < OGB_PALETTE_VIZ_COLOR_COUNT; ++index)
+	{
+		const vizPalette::Srgb8Color color = vizPalette::vizColor(index);
+		out_palette->viz_colors[index][0] = color.r;
+		out_palette->viz_colors[index][1] = color.g;
+		out_palette->viz_colors[index][2] = color.b;
+		out_palette->viz_colors[index][3] = color.a;
+	}
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_camera_settings_init(ogb_camera_settings* settings)
+{
+	if (settings == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	*settings = cameraSettingsRecord(ogbCamera::Settings{});
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_peer_set_camera_settings(ogb_peer* peer, const ogb_camera_settings* settings)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (settings == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status prefix = checkPrefix(settings->struct_size, settings->abi_version, sizeof(ogb_camera_settings)); prefix != OGB_OK)
+		return prefix;
+	const std::optional<ogbCamera::Settings> parsed = cameraSettingsOf(*settings);
+	if (!parsed.has_value())
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	peer->cameraSettings = *parsed;
+	for (ogbCamera::Rig& rig : peer->cameraRigs)
+		rig.reset();
+	peer->cameraFrame.fill(0u);
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_peer_camera(ogb_peer* peer, uint32_t local_index, float aspect, ogb_camera_view* out_view)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (out_view == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status prefix = checkPrefix(out_view->struct_size, out_view->abi_version, sizeof(ogb_camera_view)); prefix != OGB_OK)
+		return prefix;
+	if (const ogb_status index = checkLocalIndex(local_index); index != OGB_OK)
+		return index;
+	if (!std::isfinite(aspect) || !(aspect > 0.f))
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
+		return role;
+	if (peer->phase != OGB_PHASE_OPENED && peer->phase != OGB_PHASE_STARTED)
+		return OGB_BAD_STATE;
+
+	// ⛔G-14  docs/OgbCapi-guards.md
+	if (peer->cameraFrame[local_index] == peer->frames + 1u)
+	{
+		*out_view = peer->cameraViews[local_index];
+		return OGB_OK;
+	}
+	ogb_camera_view view{};
+	view.struct_size = sizeof(ogb_camera_view);
+	view.abi_version = OGB_ABI_VERSION;
+	view.mode = OGB_CAMERA_NONE;
+	ogbCamera::Rig& rig = peer->cameraRigs[local_index];
+
+	uint32_t simId = 0u;
+	if (local_index == brawlerLocalPlayers::kPrimaryIndex)
+		simId = peer->ownSimId;
+	else if (const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[local_index];
+			 player.state == brawlerLocalPlayers::State::Live)
+		simId = static_cast<uint32_t>(player.simId);
+
+	std::optional<brawlerPresentation::BrawlerPoseFrame> frame;
+	if (peer->phase == OGB_PHASE_STARTED && simId != 0u)
+	{
+		const ogsimhoststd::PeerScope scope(peer->context);
+		const auto& poses = peer->host->renderSink().poses();
+		if (const auto pose = poses.find(simId); pose != poses.end() && pose->second.applied)
+			frame = poseFrameFor(*peer, simId, pose->second.position);
+	}
+	if (!frame.has_value())
+	{
+		rig.reset();
+		peer->cameraForward[local_index].reset();
+	}
+	else
+	{
+		const ogsimhoststd::PeerScope scope(peer->context);
+		auto& query = peer->host->runtime().editVizQuery();
+		const ogbCamera::Settings& settings = peer->cameraSettings;
+		if (settings.collisionTest && (!peer->cameraProbe.has_value() || peer->cameraProbeRadius != settings.probeRadiusMetres))
+		{
+			peer->cameraProbe = query.registerVolume(QueryVolumeDescriptor{ SphereGeometry{ settings.probeRadiusMetres },
+				collisionCategory::worldOnly, glm::mat4(1.f), collisionCategory::queryRouting }, BodyId{});
+			peer->cameraProbeRadius = settings.probeRadiusMetres;
+		}
+		ogbCamera::Input input;
+		input.pivot = frame->rootPosition;
+		input.guardUp = frame->guardUp;
+		input.supported = (frame->flags & brawlerPresentation::kPoseFlagSupported) != 0u;
+		input.deltaSeconds = static_cast<float>(peer->lastFrameSeconds);
+		input.aspect = aspect;
+		if (const auto controls = peer->controls.find(simId); controls != peer->controls.end() && controls->second->driven())
+		{
+			const brawlerCameraDirector::SoloLookControls look = controls->second->takeSoloLookControls();
+			input.blockLook = look.blockLook;
+			input.lookUnits = look.lookUnits;
+			input.aimStick = look.aimStick;
+		}
+		const ogbCamera::View solved = rig.step(settings, input, [&](const glm::vec3& from, const glm::vec3& delta) -> std::optional<float>
+		{
+			const SweepHit hit = query.sweep(*peer->cameraProbe, glm::translate(glm::mat4(1.f), from), delta);
+			return hit.blocked ? std::optional<float>(hit.fraction) : std::nullopt;
+		});
+		writeCameraView(solved, simId, view);
+		peer->cameraForward[local_index] = solved.forward;
+	}
+	peer->cameraViews[local_index] = view;
+	peer->cameraFrame[local_index] = peer->frames + 1u;
+	*out_view = view;
+	return OGB_OK;
 }
 
 extern "C" ogb_status ogb_peer_world_wanted(ogb_peer* peer, ogb_world_wanted* out_wanted)

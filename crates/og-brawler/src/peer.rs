@@ -11,12 +11,14 @@ use og_brawler_sys as sys;
 use static_assertions::assert_not_impl_any;
 
 use crate::config::PeerConfig;
+use crate::draw_list::DrawList;
 use crate::error::{Error, Result, check};
 use crate::log_sink::{drain_log, try_drain};
+use crate::present::{CameraSettings, CameraView, PoseFrame};
 use crate::ready;
 use crate::types::{
-    Brawler, Counters, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp, PeerInfo, Phase, Pose, Role,
-    ScriptedInput,
+    Brawler, Controls, Counters, LocalCoopKeyNames, LocalPlayer, LocalPlayerOp, PeerInfo, Phase,
+    Pose, Role, ScriptedInput,
 };
 use crate::world::{WorldChunk, offer_of};
 
@@ -164,6 +166,54 @@ impl Peer {
         Ok(out)
     }
 
+    /// Replaces `out` with this frame's presented brawlers: og-brawler's pose frames of the applied poses; empty on the authority.
+    pub fn present_into(&self, out: &mut Vec<PoseFrame>) -> Result<()> {
+        let present = self.raw_present()?;
+        out.clear();
+        if present.pose_count > 0 && !present.poses.is_null() {
+            let frames =
+                unsafe { core::slice::from_raw_parts(present.poses, present.pose_count as usize) };
+            out.extend(frames.iter().map(PoseFrame::from_raw));
+        }
+        Ok(())
+    }
+
+    /// This frame's draw list, read in place until the peer's next frame; empty on the authority and before the first frame.
+    pub fn draw_list(&self) -> Result<DrawList<'_>> {
+        let present = self.raw_present()?;
+        Ok(unsafe { DrawList::from_raw(&present) })
+    }
+
+    fn raw_present(&self) -> Result<sys::ogb_present> {
+        let mut present = sys::ogb_present {
+            struct_size: size_of::<sys::ogb_present>() as u32,
+            abi_version: sys::OGB_ABI_VERSION,
+            element_size: element_size::<sys::ogb_pose_frame>(),
+            ..Default::default()
+        };
+        check(unsafe { sys::ogb_peer_present(self.raw.as_ptr(), &mut present) })?;
+        Ok(present)
+    }
+
+    /// Replaces the client's orbit camera settings and reseeds every local player's camera; the authority refuses.
+    pub fn set_camera_settings(&mut self, settings: &CameraSettings) -> Result<()> {
+        let raw = settings.to_raw();
+        check(unsafe { sys::ogb_peer_set_camera_settings(self.raw.as_ptr(), &raw) })
+    }
+
+    /// Local player `local_index`'s solo camera after this frame at viewport `aspect`; `None` while it has no presented brawler.
+    pub fn camera(&mut self, local_index: u8, aspect: f32) -> Result<Option<CameraView>> {
+        let mut raw = sys::ogb_camera_view {
+            struct_size: size_of::<sys::ogb_camera_view>() as u32,
+            abi_version: sys::OGB_ABI_VERSION,
+            ..Default::default()
+        };
+        check(unsafe {
+            sys::ogb_peer_camera(self.raw.as_ptr(), u32::from(local_index), aspect, &mut raw)
+        })?;
+        Ok(CameraView::from_raw(&raw))
+    }
+
     /// The simulation frame's anchor in the world, f64 metres.
     pub fn anchor(&self) -> Result<[f64; 3]> {
         let mut anchor = [0.0f64; 3];
@@ -176,6 +226,15 @@ impl Peer {
         let raw = input.to_raw();
         check(unsafe {
             sys::ogb_peer_set_scripted_input(self.raw.as_ptr(), u32::from(local_index), &raw)
+        })
+    }
+
+    /// Posts the devices of local player `local_index` for the next frame; the authority refuses, a player
+    /// that is not live drops them and counts the drop.
+    pub fn set_controls(&mut self, local_index: u8, controls: &Controls) -> Result<()> {
+        let raw = controls.to_raw();
+        check(unsafe {
+            sys::ogb_peer_set_controls(self.raw.as_ptr(), u32::from(local_index), &raw)
         })
     }
 

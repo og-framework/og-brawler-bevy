@@ -176,7 +176,7 @@ different world is refused at og-net's handshake (`BuildMismatch`), with no wire
 | `generator_version` | the provider's generator version (review N-6) |
 | `generator_params_hash` | the provider's hash of its generator parameters |
 | `golden_chunk_hash` | the content hash of chunk (0, 0), computed at start (N-6) |
-| `slots` | `SlotScheme { grid_k, bodies_per_slot }`: the toroidal slot grid K (design §7, 8) and the bodies per slot (R1 F10, 1) |
+| `slots` | `SlotScheme { grid_k, bodies_per_slot }`: the toroidal slot grid K (design §7, 8) and the bodies per slot (R1 F10, 1). og-brawler-bevy adds a reserved slot per cell a spawn point can hold, K² + R in all (task 77b, `docs/OgbWorld-rationale.md` §5) |
 | `match_area` | optional `MatchArea { centre, radius }` |
 | `spawn_points` | the teleport targets every peer must have loaded (review M-3) |
 | `baked_package_hashes` | the hashes of baked world packages (task 38) |
@@ -304,7 +304,7 @@ against its host. "If false" says what changes.
 | A9 | Its slopes stay mostly under the brawler's 45° walkable limit; steeper ground is meant to be unwalkable | Gameplay tuning, not architecture |
 | A10 | Its holes, if any, are per sample (§5) | Per-quad holes: that tile becomes a triangle mesh |
 | A11 | Producing a chunk takes well under the time a brawler needs to cross the guard distance G (design §7) | A larger load radius, or prefetch along the velocity |
-| A12 | One match's fights stay in an area spanning fewer than K = 8 chunks per axis | More slots, or authority-assigned slots (task 25) |
+| A12 | One match's fights stay in an area spanning fewer than K = 8 chunks per axis. A spawn point's own cells no longer count: they take reserved slots (task 77b), so a body far from a spawn point never meets its toroidal partners; bodies, and a client's transient start targets, still share the K × K grid | More slots, or authority-assigned slots (task 25, task 40) |
 | A13 | ~~A match area stays within ±4 km of where it began~~ **False (user, 2026-11-28): players roam the whole world** | Design §8.1: task 14 measures how far f32 stays good enough; task 40 chooses |
 | A14 | It renders at tens of km with its own floating origin, and accepts world positions as f64 | og supplies a render origin (the anchor) |
 | A15 | Its physics objects, if any, need no collision with the brawlers; brawlers collide with terrain only | Bridge its statics into og's (static only), or a real interaction design |

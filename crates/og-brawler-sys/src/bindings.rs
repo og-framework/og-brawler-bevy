@@ -118,24 +118,223 @@ pub struct ogb_scripted_input {
 pub struct ogb_controls {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub flags: u32,
+    pub scheme: u32,
+    pub move_keys: [f32; 2usize],
+    pub left_stick: [f32; 2usize],
+    pub right_stick: [f32; 2usize],
+    pub look: [f32; 2usize],
+    pub cursor_position: [f32; 2usize],
+    pub cursor_ray_origin: [f32; 3usize],
+    pub cursor_ray_direction: [f32; 3usize],
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_pose_frame {
+    pub sim_id: u32,
+    pub tint_index: i32,
+    pub flags: u32,
+    pub machine_state: u32,
+    pub active_attack_sequence: u32,
+    pub root: [f32; 3usize],
+    pub facing: [f32; 4usize],
+    pub guard_up: [f32; 3usize],
+    pub reserved0: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_command {
+    pub op: u32,
+    pub owner: u32,
+    pub index: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_vertex {
+    pub position: [f32; 3usize],
+    pub rgba: [u8; 4usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_line {
+    pub start: [f32; 3usize],
+    pub end: [f32; 3usize],
+    pub thickness: f32,
+    pub color_id: u32,
+    pub rgba: [u8; 4usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_arc {
+    pub center: [f32; 3usize],
+    pub direction: [f32; 3usize],
+    pub radius: f32,
+    pub half_angle: f32,
+    pub thickness: f32,
+    pub color_id: u32,
+    pub rgba: [u8; 4usize],
+    pub first_line: u32,
+    pub line_count: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_batch {
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    pub first_index: u32,
+    pub index_count: u32,
+    pub color_id: u32,
+    pub rgba: [u8; 4usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_sphere {
+    pub center: [f32; 3usize],
+    pub radius: f32,
+    pub color_id: u32,
+    pub lifetime: f32,
+    pub rgba: [u8; 4usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_point {
+    pub position: [f32; 3usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_box {
+    pub position: [f32; 3usize],
+    pub rotation: [f32; 9usize],
+    pub extents: [f32; 3usize],
+    pub color_id: u32,
+    pub rgba: [u8; 4usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_viz_timed_sphere {
+    pub center: [f32; 3usize],
+    pub radius: f32,
+    pub color_id: u32,
+    pub rgba: [u8; 4usize],
+    pub owner: u32,
+    pub remaining_seconds: f32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct ogb_present {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub poses: *const ogb_pose_frame,
+    pub element_size: u32,
+    pub pose_count: u32,
+    pub commands: *const ogb_viz_command,
+    pub vertices: *const ogb_viz_vertex,
+    pub indices: *const u32,
+    pub lines: *const ogb_viz_line,
+    pub arcs: *const ogb_viz_arc,
+    pub batches: *const ogb_viz_batch,
+    pub spheres: *const ogb_viz_sphere,
+    pub points: *const ogb_viz_point,
+    pub boxes: *const ogb_viz_box,
+    pub timed_spheres: *const ogb_viz_timed_sphere,
+    pub command_count: u32,
+    pub vertex_count: u32,
+    pub index_count: u32,
+    pub line_count: u32,
+    pub arc_count: u32,
+    pub batch_count: u32,
+    pub sphere_count: u32,
+    pub point_count: u32,
+    pub box_count: u32,
+    pub timed_sphere_count: u32,
+    pub overflow_count: u32,
+    pub viz_brawler_count: u32,
+    pub viz_frame: u64,
+    pub overflow_total: u64,
 }
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct ogb_humanoid_model_data {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub positions: *const f32,
+    pub normals: *const f32,
+    pub uvs: *const f32,
+    pub tangents: *const f32,
+    pub indices: *const u32,
+    pub vertex_count: u32,
+    pub index_count: u32,
+    pub root_to_model_offset: [f32; 3usize],
+    pub reserved0: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ogb_palette_data {
     pub struct_size: u32,
     pub abi_version: u32,
+    pub tint_count: u32,
+    pub viz_color_count: u32,
+    pub tints: [[f32; 4usize]; 10usize],
+    pub viz_colors: [[u8; 4usize]; 15usize],
+    pub reserved0: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_camera_settings {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub iso_pitch_deg: f32,
+    pub iso_yaw_deg: f32,
+    pub mouse_degrees_per_unit: f32,
+    pub stick_deadzone: f32,
+    pub stick_exponent: f32,
+    pub stick_yaw_deg_per_sec: f32,
+    pub stick_pitch_deg_per_sec: f32,
+    pub pitch_min_deg: f32,
+    pub pitch_max_deg: f32,
+    pub pull_yaw_degrees_per_e_fold: f32,
+    pub pull_max_deg_per_sec: f32,
+    pub dominance_ratio: f32,
+    pub vertical_intent_deg_per_sec: f32,
+    pub vertical_holdoff_seconds: f32,
+    pub invert_mouse_x: u32,
+    pub invert_mouse_y: u32,
+    pub invert_stick_y: u32,
+    pub mouse_sens: f32,
+    pub stick_sens: f32,
+    pub boom_length_at_target_pitch_cm: f32,
+    pub boom_length_at_horizon_cm: f32,
+    pub fov_deg: f32,
+    pub fov_axis: u32,
+    pub fov_deg_at_horizon: f32,
+    pub return_deg_per_sec: f32,
+    pub slope_pitch_min_deg: f32,
+    pub slope_pitch_max_deg: f32,
+    pub slope_yaw_deg_per_sec: f32,
+    pub slope_yaw_dwell_seconds: f32,
+    pub slope_yaw_ease_seconds: f32,
+    pub slope_yaw_accel_deg_per_sec2: f32,
+    pub probe_radius_metres: f32,
+    pub collision_test: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_camera_view {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub mode: u32,
+    pub flags: u32,
+    pub sim_id: u32,
+    pub vertical_fov: f32,
+    pub horizontal_fov_deg: f32,
+    pub boom_length_metres: f32,
+    pub view_pitch_deg: f32,
+    pub view_yaw_deg: f32,
+    pub pivot: [f32; 3usize],
+    pub eye: [f32; 3usize],
+    pub desired_eye: [f32; 3usize],
+    pub rotation: [f32; 4usize],
+    pub reserved0: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -287,6 +486,36 @@ pub const OGB_HEIGHTS_U16: u32 = 2;
 pub const OGB_MAX_TERRAIN_CELLS: u32 = 4096;
 pub const OGB_MAX_GRID_K: u32 = 16;
 pub const OGB_MAX_BODIES_PER_SLOT: u32 = 4;
+pub const OGB_PALETTE_TINT_COUNT: u32 = 10;
+pub const OGB_PALETTE_VIZ_COLOR_COUNT: u32 = 15;
+pub const OGB_POSE_FRAME_LOCAL: u32 = 1;
+pub const OGB_POSE_FRAME_SUPPORTED: u32 = 2;
+pub const OGB_POSE_FRAME_FROZEN: u32 = 4;
+pub const OGB_VIZ_OP_LINE: u32 = 1;
+pub const OGB_VIZ_OP_CIRCLE_ARC: u32 = 2;
+pub const OGB_VIZ_OP_TRIANGLE: u32 = 3;
+pub const OGB_VIZ_OP_MESH: u32 = 4;
+pub const OGB_VIZ_OP_SPHERE: u32 = 5;
+pub const OGB_VIZ_OP_POINT: u32 = 6;
+pub const OGB_VIZ_OP_SOLID_BOX: u32 = 7;
+pub const OGB_CAMERA_NONE: u32 = 0;
+pub const OGB_CAMERA_SOLO: u32 = 1;
+pub const OGB_CAMERA_COLLIDED: u32 = 1;
+pub const OGB_FOV_AXIS_HORIZONTAL: u32 = 0;
+pub const OGB_FOV_AXIS_SHORTER: u32 = 1;
+pub const OGB_CONTROLS_BOUND: u32 = 1;
+pub const OGB_CONTROLS_PRIMARY: u32 = 2;
+pub const OGB_CONTROLS_CURSOR: u32 = 4;
+pub const OGB_CONTROLS_DPAD_HELD: u32 = 8;
+pub const OGB_CONTROLS_LEFT_ATTACK: u32 = 16;
+pub const OGB_CONTROLS_RIGHT_ATTACK: u32 = 32;
+pub const OGB_CONTROLS_HOLD_GUARD: u32 = 64;
+pub const OGB_CONTROLS_TOGGLE_BLOCK_LOOK: u32 = 128;
+pub const OGB_SCHEME_KEEP: u32 = 0;
+pub const OGB_SCHEME_CAMERA_RELATIVE: u32 = 1;
+pub const OGB_SCHEME_AIM_RELATIVE: u32 = 2;
+pub const OGB_SCHEME_MOVE_RELATIVE_AIM: u32 = 3;
+pub const OGB_SCHEME_AIM_RELATIVE_SWAPPED: u32 = 4;
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
@@ -462,40 +691,390 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_controls"][::core::mem::size_of::<ogb_controls>() - 8usize];
+    ["Size of ogb_controls"][::core::mem::size_of::<ogb_controls>() - 80usize];
     ["Alignment of ogb_controls"][::core::mem::align_of::<ogb_controls>() - 4usize];
     ["Offset of field: ogb_controls::struct_size"]
         [::core::mem::offset_of!(ogb_controls, struct_size) - 0usize];
     ["Offset of field: ogb_controls::abi_version"]
         [::core::mem::offset_of!(ogb_controls, abi_version) - 4usize];
+    ["Offset of field: ogb_controls::flags"][::core::mem::offset_of!(ogb_controls, flags) - 8usize];
+    ["Offset of field: ogb_controls::scheme"]
+        [::core::mem::offset_of!(ogb_controls, scheme) - 12usize];
+    ["Offset of field: ogb_controls::move_keys"]
+        [::core::mem::offset_of!(ogb_controls, move_keys) - 16usize];
+    ["Offset of field: ogb_controls::left_stick"]
+        [::core::mem::offset_of!(ogb_controls, left_stick) - 24usize];
+    ["Offset of field: ogb_controls::right_stick"]
+        [::core::mem::offset_of!(ogb_controls, right_stick) - 32usize];
+    ["Offset of field: ogb_controls::look"][::core::mem::offset_of!(ogb_controls, look) - 40usize];
+    ["Offset of field: ogb_controls::cursor_position"]
+        [::core::mem::offset_of!(ogb_controls, cursor_position) - 48usize];
+    ["Offset of field: ogb_controls::cursor_ray_origin"]
+        [::core::mem::offset_of!(ogb_controls, cursor_ray_origin) - 56usize];
+    ["Offset of field: ogb_controls::cursor_ray_direction"]
+        [::core::mem::offset_of!(ogb_controls, cursor_ray_direction) - 68usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_present"][::core::mem::size_of::<ogb_present>() - 8usize];
-    ["Alignment of ogb_present"][::core::mem::align_of::<ogb_present>() - 4usize];
+    ["Size of ogb_pose_frame"][::core::mem::size_of::<ogb_pose_frame>() - 64usize];
+    ["Alignment of ogb_pose_frame"][::core::mem::align_of::<ogb_pose_frame>() - 4usize];
+    ["Offset of field: ogb_pose_frame::sim_id"]
+        [::core::mem::offset_of!(ogb_pose_frame, sim_id) - 0usize];
+    ["Offset of field: ogb_pose_frame::tint_index"]
+        [::core::mem::offset_of!(ogb_pose_frame, tint_index) - 4usize];
+    ["Offset of field: ogb_pose_frame::flags"]
+        [::core::mem::offset_of!(ogb_pose_frame, flags) - 8usize];
+    ["Offset of field: ogb_pose_frame::machine_state"]
+        [::core::mem::offset_of!(ogb_pose_frame, machine_state) - 12usize];
+    ["Offset of field: ogb_pose_frame::active_attack_sequence"]
+        [::core::mem::offset_of!(ogb_pose_frame, active_attack_sequence) - 16usize];
+    ["Offset of field: ogb_pose_frame::root"]
+        [::core::mem::offset_of!(ogb_pose_frame, root) - 20usize];
+    ["Offset of field: ogb_pose_frame::facing"]
+        [::core::mem::offset_of!(ogb_pose_frame, facing) - 32usize];
+    ["Offset of field: ogb_pose_frame::guard_up"]
+        [::core::mem::offset_of!(ogb_pose_frame, guard_up) - 48usize];
+    ["Offset of field: ogb_pose_frame::reserved0"]
+        [::core::mem::offset_of!(ogb_pose_frame, reserved0) - 60usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_command"][::core::mem::size_of::<ogb_viz_command>() - 12usize];
+    ["Alignment of ogb_viz_command"][::core::mem::align_of::<ogb_viz_command>() - 4usize];
+    ["Offset of field: ogb_viz_command::op"][::core::mem::offset_of!(ogb_viz_command, op) - 0usize];
+    ["Offset of field: ogb_viz_command::owner"]
+        [::core::mem::offset_of!(ogb_viz_command, owner) - 4usize];
+    ["Offset of field: ogb_viz_command::index"]
+        [::core::mem::offset_of!(ogb_viz_command, index) - 8usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_vertex"][::core::mem::size_of::<ogb_viz_vertex>() - 16usize];
+    ["Alignment of ogb_viz_vertex"][::core::mem::align_of::<ogb_viz_vertex>() - 4usize];
+    ["Offset of field: ogb_viz_vertex::position"]
+        [::core::mem::offset_of!(ogb_viz_vertex, position) - 0usize];
+    ["Offset of field: ogb_viz_vertex::rgba"]
+        [::core::mem::offset_of!(ogb_viz_vertex, rgba) - 12usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_line"][::core::mem::size_of::<ogb_viz_line>() - 36usize];
+    ["Alignment of ogb_viz_line"][::core::mem::align_of::<ogb_viz_line>() - 4usize];
+    ["Offset of field: ogb_viz_line::start"][::core::mem::offset_of!(ogb_viz_line, start) - 0usize];
+    ["Offset of field: ogb_viz_line::end"][::core::mem::offset_of!(ogb_viz_line, end) - 12usize];
+    ["Offset of field: ogb_viz_line::thickness"]
+        [::core::mem::offset_of!(ogb_viz_line, thickness) - 24usize];
+    ["Offset of field: ogb_viz_line::color_id"]
+        [::core::mem::offset_of!(ogb_viz_line, color_id) - 28usize];
+    ["Offset of field: ogb_viz_line::rgba"][::core::mem::offset_of!(ogb_viz_line, rgba) - 32usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_arc"][::core::mem::size_of::<ogb_viz_arc>() - 52usize];
+    ["Alignment of ogb_viz_arc"][::core::mem::align_of::<ogb_viz_arc>() - 4usize];
+    ["Offset of field: ogb_viz_arc::center"][::core::mem::offset_of!(ogb_viz_arc, center) - 0usize];
+    ["Offset of field: ogb_viz_arc::direction"]
+        [::core::mem::offset_of!(ogb_viz_arc, direction) - 12usize];
+    ["Offset of field: ogb_viz_arc::radius"]
+        [::core::mem::offset_of!(ogb_viz_arc, radius) - 24usize];
+    ["Offset of field: ogb_viz_arc::half_angle"]
+        [::core::mem::offset_of!(ogb_viz_arc, half_angle) - 28usize];
+    ["Offset of field: ogb_viz_arc::thickness"]
+        [::core::mem::offset_of!(ogb_viz_arc, thickness) - 32usize];
+    ["Offset of field: ogb_viz_arc::color_id"]
+        [::core::mem::offset_of!(ogb_viz_arc, color_id) - 36usize];
+    ["Offset of field: ogb_viz_arc::rgba"][::core::mem::offset_of!(ogb_viz_arc, rgba) - 40usize];
+    ["Offset of field: ogb_viz_arc::first_line"]
+        [::core::mem::offset_of!(ogb_viz_arc, first_line) - 44usize];
+    ["Offset of field: ogb_viz_arc::line_count"]
+        [::core::mem::offset_of!(ogb_viz_arc, line_count) - 48usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_batch"][::core::mem::size_of::<ogb_viz_batch>() - 24usize];
+    ["Alignment of ogb_viz_batch"][::core::mem::align_of::<ogb_viz_batch>() - 4usize];
+    ["Offset of field: ogb_viz_batch::first_vertex"]
+        [::core::mem::offset_of!(ogb_viz_batch, first_vertex) - 0usize];
+    ["Offset of field: ogb_viz_batch::vertex_count"]
+        [::core::mem::offset_of!(ogb_viz_batch, vertex_count) - 4usize];
+    ["Offset of field: ogb_viz_batch::first_index"]
+        [::core::mem::offset_of!(ogb_viz_batch, first_index) - 8usize];
+    ["Offset of field: ogb_viz_batch::index_count"]
+        [::core::mem::offset_of!(ogb_viz_batch, index_count) - 12usize];
+    ["Offset of field: ogb_viz_batch::color_id"]
+        [::core::mem::offset_of!(ogb_viz_batch, color_id) - 16usize];
+    ["Offset of field: ogb_viz_batch::rgba"]
+        [::core::mem::offset_of!(ogb_viz_batch, rgba) - 20usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_sphere"][::core::mem::size_of::<ogb_viz_sphere>() - 28usize];
+    ["Alignment of ogb_viz_sphere"][::core::mem::align_of::<ogb_viz_sphere>() - 4usize];
+    ["Offset of field: ogb_viz_sphere::center"]
+        [::core::mem::offset_of!(ogb_viz_sphere, center) - 0usize];
+    ["Offset of field: ogb_viz_sphere::radius"]
+        [::core::mem::offset_of!(ogb_viz_sphere, radius) - 12usize];
+    ["Offset of field: ogb_viz_sphere::color_id"]
+        [::core::mem::offset_of!(ogb_viz_sphere, color_id) - 16usize];
+    ["Offset of field: ogb_viz_sphere::lifetime"]
+        [::core::mem::offset_of!(ogb_viz_sphere, lifetime) - 20usize];
+    ["Offset of field: ogb_viz_sphere::rgba"]
+        [::core::mem::offset_of!(ogb_viz_sphere, rgba) - 24usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_point"][::core::mem::size_of::<ogb_viz_point>() - 12usize];
+    ["Alignment of ogb_viz_point"][::core::mem::align_of::<ogb_viz_point>() - 4usize];
+    ["Offset of field: ogb_viz_point::position"]
+        [::core::mem::offset_of!(ogb_viz_point, position) - 0usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_box"][::core::mem::size_of::<ogb_viz_box>() - 68usize];
+    ["Alignment of ogb_viz_box"][::core::mem::align_of::<ogb_viz_box>() - 4usize];
+    ["Offset of field: ogb_viz_box::position"]
+        [::core::mem::offset_of!(ogb_viz_box, position) - 0usize];
+    ["Offset of field: ogb_viz_box::rotation"]
+        [::core::mem::offset_of!(ogb_viz_box, rotation) - 12usize];
+    ["Offset of field: ogb_viz_box::extents"]
+        [::core::mem::offset_of!(ogb_viz_box, extents) - 48usize];
+    ["Offset of field: ogb_viz_box::color_id"]
+        [::core::mem::offset_of!(ogb_viz_box, color_id) - 60usize];
+    ["Offset of field: ogb_viz_box::rgba"][::core::mem::offset_of!(ogb_viz_box, rgba) - 64usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_viz_timed_sphere"][::core::mem::size_of::<ogb_viz_timed_sphere>() - 32usize];
+    ["Alignment of ogb_viz_timed_sphere"][::core::mem::align_of::<ogb_viz_timed_sphere>() - 4usize];
+    ["Offset of field: ogb_viz_timed_sphere::center"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, center) - 0usize];
+    ["Offset of field: ogb_viz_timed_sphere::radius"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, radius) - 12usize];
+    ["Offset of field: ogb_viz_timed_sphere::color_id"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, color_id) - 16usize];
+    ["Offset of field: ogb_viz_timed_sphere::rgba"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, rgba) - 20usize];
+    ["Offset of field: ogb_viz_timed_sphere::owner"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, owner) - 24usize];
+    ["Offset of field: ogb_viz_timed_sphere::remaining_seconds"]
+        [::core::mem::offset_of!(ogb_viz_timed_sphere, remaining_seconds) - 28usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_present"][::core::mem::size_of::<ogb_present>() - 168usize];
+    ["Alignment of ogb_present"][::core::mem::align_of::<ogb_present>() - 8usize];
     ["Offset of field: ogb_present::struct_size"]
         [::core::mem::offset_of!(ogb_present, struct_size) - 0usize];
     ["Offset of field: ogb_present::abi_version"]
         [::core::mem::offset_of!(ogb_present, abi_version) - 4usize];
+    ["Offset of field: ogb_present::poses"][::core::mem::offset_of!(ogb_present, poses) - 8usize];
+    ["Offset of field: ogb_present::element_size"]
+        [::core::mem::offset_of!(ogb_present, element_size) - 16usize];
+    ["Offset of field: ogb_present::pose_count"]
+        [::core::mem::offset_of!(ogb_present, pose_count) - 20usize];
+    ["Offset of field: ogb_present::commands"]
+        [::core::mem::offset_of!(ogb_present, commands) - 24usize];
+    ["Offset of field: ogb_present::vertices"]
+        [::core::mem::offset_of!(ogb_present, vertices) - 32usize];
+    ["Offset of field: ogb_present::indices"]
+        [::core::mem::offset_of!(ogb_present, indices) - 40usize];
+    ["Offset of field: ogb_present::lines"][::core::mem::offset_of!(ogb_present, lines) - 48usize];
+    ["Offset of field: ogb_present::arcs"][::core::mem::offset_of!(ogb_present, arcs) - 56usize];
+    ["Offset of field: ogb_present::batches"]
+        [::core::mem::offset_of!(ogb_present, batches) - 64usize];
+    ["Offset of field: ogb_present::spheres"]
+        [::core::mem::offset_of!(ogb_present, spheres) - 72usize];
+    ["Offset of field: ogb_present::points"]
+        [::core::mem::offset_of!(ogb_present, points) - 80usize];
+    ["Offset of field: ogb_present::boxes"][::core::mem::offset_of!(ogb_present, boxes) - 88usize];
+    ["Offset of field: ogb_present::timed_spheres"]
+        [::core::mem::offset_of!(ogb_present, timed_spheres) - 96usize];
+    ["Offset of field: ogb_present::command_count"]
+        [::core::mem::offset_of!(ogb_present, command_count) - 104usize];
+    ["Offset of field: ogb_present::vertex_count"]
+        [::core::mem::offset_of!(ogb_present, vertex_count) - 108usize];
+    ["Offset of field: ogb_present::index_count"]
+        [::core::mem::offset_of!(ogb_present, index_count) - 112usize];
+    ["Offset of field: ogb_present::line_count"]
+        [::core::mem::offset_of!(ogb_present, line_count) - 116usize];
+    ["Offset of field: ogb_present::arc_count"]
+        [::core::mem::offset_of!(ogb_present, arc_count) - 120usize];
+    ["Offset of field: ogb_present::batch_count"]
+        [::core::mem::offset_of!(ogb_present, batch_count) - 124usize];
+    ["Offset of field: ogb_present::sphere_count"]
+        [::core::mem::offset_of!(ogb_present, sphere_count) - 128usize];
+    ["Offset of field: ogb_present::point_count"]
+        [::core::mem::offset_of!(ogb_present, point_count) - 132usize];
+    ["Offset of field: ogb_present::box_count"]
+        [::core::mem::offset_of!(ogb_present, box_count) - 136usize];
+    ["Offset of field: ogb_present::timed_sphere_count"]
+        [::core::mem::offset_of!(ogb_present, timed_sphere_count) - 140usize];
+    ["Offset of field: ogb_present::overflow_count"]
+        [::core::mem::offset_of!(ogb_present, overflow_count) - 144usize];
+    ["Offset of field: ogb_present::viz_brawler_count"]
+        [::core::mem::offset_of!(ogb_present, viz_brawler_count) - 148usize];
+    ["Offset of field: ogb_present::viz_frame"]
+        [::core::mem::offset_of!(ogb_present, viz_frame) - 152usize];
+    ["Offset of field: ogb_present::overflow_total"]
+        [::core::mem::offset_of!(ogb_present, overflow_total) - 160usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_humanoid_model_data"][::core::mem::size_of::<ogb_humanoid_model_data>() - 8usize];
+    ["Size of ogb_humanoid_model_data"]
+        [::core::mem::size_of::<ogb_humanoid_model_data>() - 72usize];
     ["Alignment of ogb_humanoid_model_data"]
-        [::core::mem::align_of::<ogb_humanoid_model_data>() - 4usize];
+        [::core::mem::align_of::<ogb_humanoid_model_data>() - 8usize];
     ["Offset of field: ogb_humanoid_model_data::struct_size"]
         [::core::mem::offset_of!(ogb_humanoid_model_data, struct_size) - 0usize];
     ["Offset of field: ogb_humanoid_model_data::abi_version"]
         [::core::mem::offset_of!(ogb_humanoid_model_data, abi_version) - 4usize];
+    ["Offset of field: ogb_humanoid_model_data::positions"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, positions) - 8usize];
+    ["Offset of field: ogb_humanoid_model_data::normals"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, normals) - 16usize];
+    ["Offset of field: ogb_humanoid_model_data::uvs"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, uvs) - 24usize];
+    ["Offset of field: ogb_humanoid_model_data::tangents"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, tangents) - 32usize];
+    ["Offset of field: ogb_humanoid_model_data::indices"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, indices) - 40usize];
+    ["Offset of field: ogb_humanoid_model_data::vertex_count"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, vertex_count) - 48usize];
+    ["Offset of field: ogb_humanoid_model_data::index_count"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, index_count) - 52usize];
+    ["Offset of field: ogb_humanoid_model_data::root_to_model_offset"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, root_to_model_offset) - 56usize];
+    ["Offset of field: ogb_humanoid_model_data::reserved0"]
+        [::core::mem::offset_of!(ogb_humanoid_model_data, reserved0) - 68usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ogb_palette_data"][::core::mem::size_of::<ogb_palette_data>() - 8usize];
+    ["Size of ogb_palette_data"][::core::mem::size_of::<ogb_palette_data>() - 240usize];
     ["Alignment of ogb_palette_data"][::core::mem::align_of::<ogb_palette_data>() - 4usize];
     ["Offset of field: ogb_palette_data::struct_size"]
         [::core::mem::offset_of!(ogb_palette_data, struct_size) - 0usize];
     ["Offset of field: ogb_palette_data::abi_version"]
         [::core::mem::offset_of!(ogb_palette_data, abi_version) - 4usize];
+    ["Offset of field: ogb_palette_data::tint_count"]
+        [::core::mem::offset_of!(ogb_palette_data, tint_count) - 8usize];
+    ["Offset of field: ogb_palette_data::viz_color_count"]
+        [::core::mem::offset_of!(ogb_palette_data, viz_color_count) - 12usize];
+    ["Offset of field: ogb_palette_data::tints"]
+        [::core::mem::offset_of!(ogb_palette_data, tints) - 16usize];
+    ["Offset of field: ogb_palette_data::viz_colors"]
+        [::core::mem::offset_of!(ogb_palette_data, viz_colors) - 176usize];
+    ["Offset of field: ogb_palette_data::reserved0"]
+        [::core::mem::offset_of!(ogb_palette_data, reserved0) - 236usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_camera_settings"][::core::mem::size_of::<ogb_camera_settings>() - 140usize];
+    ["Alignment of ogb_camera_settings"][::core::mem::align_of::<ogb_camera_settings>() - 4usize];
+    ["Offset of field: ogb_camera_settings::struct_size"]
+        [::core::mem::offset_of!(ogb_camera_settings, struct_size) - 0usize];
+    ["Offset of field: ogb_camera_settings::abi_version"]
+        [::core::mem::offset_of!(ogb_camera_settings, abi_version) - 4usize];
+    ["Offset of field: ogb_camera_settings::iso_pitch_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, iso_pitch_deg) - 8usize];
+    ["Offset of field: ogb_camera_settings::iso_yaw_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, iso_yaw_deg) - 12usize];
+    ["Offset of field: ogb_camera_settings::mouse_degrees_per_unit"]
+        [::core::mem::offset_of!(ogb_camera_settings, mouse_degrees_per_unit) - 16usize];
+    ["Offset of field: ogb_camera_settings::stick_deadzone"]
+        [::core::mem::offset_of!(ogb_camera_settings, stick_deadzone) - 20usize];
+    ["Offset of field: ogb_camera_settings::stick_exponent"]
+        [::core::mem::offset_of!(ogb_camera_settings, stick_exponent) - 24usize];
+    ["Offset of field: ogb_camera_settings::stick_yaw_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, stick_yaw_deg_per_sec) - 28usize];
+    ["Offset of field: ogb_camera_settings::stick_pitch_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, stick_pitch_deg_per_sec) - 32usize];
+    ["Offset of field: ogb_camera_settings::pitch_min_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, pitch_min_deg) - 36usize];
+    ["Offset of field: ogb_camera_settings::pitch_max_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, pitch_max_deg) - 40usize];
+    ["Offset of field: ogb_camera_settings::pull_yaw_degrees_per_e_fold"]
+        [::core::mem::offset_of!(ogb_camera_settings, pull_yaw_degrees_per_e_fold) - 44usize];
+    ["Offset of field: ogb_camera_settings::pull_max_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, pull_max_deg_per_sec) - 48usize];
+    ["Offset of field: ogb_camera_settings::dominance_ratio"]
+        [::core::mem::offset_of!(ogb_camera_settings, dominance_ratio) - 52usize];
+    ["Offset of field: ogb_camera_settings::vertical_intent_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, vertical_intent_deg_per_sec) - 56usize];
+    ["Offset of field: ogb_camera_settings::vertical_holdoff_seconds"]
+        [::core::mem::offset_of!(ogb_camera_settings, vertical_holdoff_seconds) - 60usize];
+    ["Offset of field: ogb_camera_settings::invert_mouse_x"]
+        [::core::mem::offset_of!(ogb_camera_settings, invert_mouse_x) - 64usize];
+    ["Offset of field: ogb_camera_settings::invert_mouse_y"]
+        [::core::mem::offset_of!(ogb_camera_settings, invert_mouse_y) - 68usize];
+    ["Offset of field: ogb_camera_settings::invert_stick_y"]
+        [::core::mem::offset_of!(ogb_camera_settings, invert_stick_y) - 72usize];
+    ["Offset of field: ogb_camera_settings::mouse_sens"]
+        [::core::mem::offset_of!(ogb_camera_settings, mouse_sens) - 76usize];
+    ["Offset of field: ogb_camera_settings::stick_sens"]
+        [::core::mem::offset_of!(ogb_camera_settings, stick_sens) - 80usize];
+    ["Offset of field: ogb_camera_settings::boom_length_at_target_pitch_cm"]
+        [::core::mem::offset_of!(ogb_camera_settings, boom_length_at_target_pitch_cm) - 84usize];
+    ["Offset of field: ogb_camera_settings::boom_length_at_horizon_cm"]
+        [::core::mem::offset_of!(ogb_camera_settings, boom_length_at_horizon_cm) - 88usize];
+    ["Offset of field: ogb_camera_settings::fov_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, fov_deg) - 92usize];
+    ["Offset of field: ogb_camera_settings::fov_axis"]
+        [::core::mem::offset_of!(ogb_camera_settings, fov_axis) - 96usize];
+    ["Offset of field: ogb_camera_settings::fov_deg_at_horizon"]
+        [::core::mem::offset_of!(ogb_camera_settings, fov_deg_at_horizon) - 100usize];
+    ["Offset of field: ogb_camera_settings::return_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, return_deg_per_sec) - 104usize];
+    ["Offset of field: ogb_camera_settings::slope_pitch_min_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_pitch_min_deg) - 108usize];
+    ["Offset of field: ogb_camera_settings::slope_pitch_max_deg"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_pitch_max_deg) - 112usize];
+    ["Offset of field: ogb_camera_settings::slope_yaw_deg_per_sec"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_yaw_deg_per_sec) - 116usize];
+    ["Offset of field: ogb_camera_settings::slope_yaw_dwell_seconds"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_yaw_dwell_seconds) - 120usize];
+    ["Offset of field: ogb_camera_settings::slope_yaw_ease_seconds"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_yaw_ease_seconds) - 124usize];
+    ["Offset of field: ogb_camera_settings::slope_yaw_accel_deg_per_sec2"]
+        [::core::mem::offset_of!(ogb_camera_settings, slope_yaw_accel_deg_per_sec2) - 128usize];
+    ["Offset of field: ogb_camera_settings::probe_radius_metres"]
+        [::core::mem::offset_of!(ogb_camera_settings, probe_radius_metres) - 132usize];
+    ["Offset of field: ogb_camera_settings::collision_test"]
+        [::core::mem::offset_of!(ogb_camera_settings, collision_test) - 136usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_camera_view"][::core::mem::size_of::<ogb_camera_view>() - 96usize];
+    ["Alignment of ogb_camera_view"][::core::mem::align_of::<ogb_camera_view>() - 4usize];
+    ["Offset of field: ogb_camera_view::struct_size"]
+        [::core::mem::offset_of!(ogb_camera_view, struct_size) - 0usize];
+    ["Offset of field: ogb_camera_view::abi_version"]
+        [::core::mem::offset_of!(ogb_camera_view, abi_version) - 4usize];
+    ["Offset of field: ogb_camera_view::mode"]
+        [::core::mem::offset_of!(ogb_camera_view, mode) - 8usize];
+    ["Offset of field: ogb_camera_view::flags"]
+        [::core::mem::offset_of!(ogb_camera_view, flags) - 12usize];
+    ["Offset of field: ogb_camera_view::sim_id"]
+        [::core::mem::offset_of!(ogb_camera_view, sim_id) - 16usize];
+    ["Offset of field: ogb_camera_view::vertical_fov"]
+        [::core::mem::offset_of!(ogb_camera_view, vertical_fov) - 20usize];
+    ["Offset of field: ogb_camera_view::horizontal_fov_deg"]
+        [::core::mem::offset_of!(ogb_camera_view, horizontal_fov_deg) - 24usize];
+    ["Offset of field: ogb_camera_view::boom_length_metres"]
+        [::core::mem::offset_of!(ogb_camera_view, boom_length_metres) - 28usize];
+    ["Offset of field: ogb_camera_view::view_pitch_deg"]
+        [::core::mem::offset_of!(ogb_camera_view, view_pitch_deg) - 32usize];
+    ["Offset of field: ogb_camera_view::view_yaw_deg"]
+        [::core::mem::offset_of!(ogb_camera_view, view_yaw_deg) - 36usize];
+    ["Offset of field: ogb_camera_view::pivot"]
+        [::core::mem::offset_of!(ogb_camera_view, pivot) - 40usize];
+    ["Offset of field: ogb_camera_view::eye"]
+        [::core::mem::offset_of!(ogb_camera_view, eye) - 52usize];
+    ["Offset of field: ogb_camera_view::desired_eye"]
+        [::core::mem::offset_of!(ogb_camera_view, desired_eye) - 64usize];
+    ["Offset of field: ogb_camera_view::rotation"]
+        [::core::mem::offset_of!(ogb_camera_view, rotation) - 76usize];
+    ["Offset of field: ogb_camera_view::reserved0"]
+        [::core::mem::offset_of!(ogb_camera_view, reserved0) - 92usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -639,6 +1218,24 @@ const _: () = {
     ["Offset of field: ogb_local_player::refusal_serial"]
         [::core::mem::offset_of!(ogb_local_player, refusal_serial) - 12usize];
 };
+impl Default for ogb_present {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_humanoid_model_data {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
 impl Default for ogb_world_wanted {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -763,4 +1360,15 @@ unsafe extern "C" {
         out_released: *mut ogb_world_released,
     ) -> ogb_status;
     pub fn ogb_world_chunk_hash(offer: *const ogb_world_offer, out_hash: *mut u64) -> ogb_status;
+    pub fn ogb_camera_settings_init(settings: *mut ogb_camera_settings) -> ogb_status;
+    pub fn ogb_peer_set_camera_settings(
+        peer: *mut ogb_peer,
+        settings: *const ogb_camera_settings,
+    ) -> ogb_status;
+    pub fn ogb_peer_camera(
+        peer: *mut ogb_peer,
+        local_index: u32,
+        aspect: f32,
+        out_view: *mut ogb_camera_view,
+    ) -> ogb_status;
 }

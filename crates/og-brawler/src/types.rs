@@ -321,6 +321,101 @@ impl ScriptedInput {
     }
 }
 
+/// A movement scheme a scheme key selects, for `Controls::scheme`: og-brawler's `MovementScheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MovementScheme {
+    /// `OGB_SCHEME_CAMERA_RELATIVE`.
+    CameraRelative,
+    /// `OGB_SCHEME_AIM_RELATIVE`.
+    AimRelative,
+    /// `OGB_SCHEME_MOVE_RELATIVE_AIM`.
+    MoveRelativeAim,
+    /// `OGB_SCHEME_AIM_RELATIVE_SWAPPED`.
+    AimRelativeSwapped,
+}
+
+impl MovementScheme {
+    const fn to_raw(self) -> u32 {
+        match self {
+            MovementScheme::CameraRelative => sys::OGB_SCHEME_CAMERA_RELATIVE,
+            MovementScheme::AimRelative => sys::OGB_SCHEME_AIM_RELATIVE,
+            MovementScheme::MoveRelativeAim => sys::OGB_SCHEME_MOVE_RELATIVE_AIM,
+            MovementScheme::AimRelativeSwapped => sys::OGB_SCHEME_AIM_RELATIVE_SWAPPED,
+        }
+    }
+}
+
+/// The cursor of a local player's window, for `Controls::cursor`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cursor {
+    /// The cursor's position in the window, pixels.
+    pub position: [f32; 2],
+    /// The ray through the cursor: its origin, simulation frame relative to the anchor.
+    pub ray_origin: [f32; 3],
+    /// The ray through the cursor: its direction, simulation frame.
+    pub ray_direction: [f32; 3],
+}
+
+/// One local player's devices this frame, for `Peer::set_controls`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Controls {
+    /// The player has devices bound.
+    pub bound: bool,
+    /// The player owns the keyboard and mouse.
+    pub primary: bool,
+    /// The move keys or the D-pad: x right, y forward.
+    pub move_keys: [f32; 2],
+    /// The move keys come from the D-pad.
+    pub dpad_held: bool,
+    /// The left stick: x right, y up.
+    pub left_stick: [f32; 2],
+    /// The right stick: x right, y up.
+    pub right_stick: [f32; 2],
+    /// The mouse motion this frame: x right, y down.
+    pub look: [f32; 2],
+    /// The cursor, when the window has one.
+    pub cursor: Option<Cursor>,
+    /// The left attack button.
+    pub left_attack: bool,
+    /// The right attack button.
+    pub right_attack: bool,
+    /// The hold-guard button.
+    pub hold_guard: bool,
+    /// The block-look toggle was pressed this frame.
+    pub toggle_block_look: bool,
+    /// A scheme key was pressed this frame.
+    pub scheme: Option<MovementScheme>,
+}
+
+impl Controls {
+    pub(crate) fn to_raw(self) -> sys::ogb_controls {
+        let flag = |set: bool, flag: u32| if set { flag } else { 0 };
+        let cursor = self.cursor.unwrap_or_default();
+        sys::ogb_controls {
+            struct_size: core::mem::size_of::<sys::ogb_controls>() as u32,
+            abi_version: sys::OGB_ABI_VERSION,
+            flags: flag(self.bound, sys::OGB_CONTROLS_BOUND)
+                | flag(self.primary, sys::OGB_CONTROLS_PRIMARY)
+                | flag(self.cursor.is_some(), sys::OGB_CONTROLS_CURSOR)
+                | flag(self.dpad_held, sys::OGB_CONTROLS_DPAD_HELD)
+                | flag(self.left_attack, sys::OGB_CONTROLS_LEFT_ATTACK)
+                | flag(self.right_attack, sys::OGB_CONTROLS_RIGHT_ATTACK)
+                | flag(self.hold_guard, sys::OGB_CONTROLS_HOLD_GUARD)
+                | flag(self.toggle_block_look, sys::OGB_CONTROLS_TOGGLE_BLOCK_LOOK),
+            scheme: self
+                .scheme
+                .map_or(sys::OGB_SCHEME_KEEP, MovementScheme::to_raw),
+            move_keys: self.move_keys,
+            left_stick: self.left_stick,
+            right_stick: self.right_stick,
+            look: self.look,
+            cursor_position: cursor.position,
+            cursor_ray_origin: cursor.ray_origin,
+            cursor_ray_direction: cursor.ray_direction,
+        }
+    }
+}
+
 /// A local player's state on its client, from `ogb_peer_local_players`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocalPlayerState {
@@ -437,4 +532,128 @@ pub struct LocalCoopKeyNames {
     pub add: &'static str,
     /// The key that removes the last local player.
     pub remove: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_control_sets_its_own_flag_and_field() {
+        assert_eq!(Controls::default().to_raw().flags, 0);
+        assert_eq!(Controls::default().to_raw().scheme, sys::OGB_SCHEME_KEEP);
+        for (controls, flag) in [
+            (
+                Controls {
+                    bound: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_BOUND,
+            ),
+            (
+                Controls {
+                    primary: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_PRIMARY,
+            ),
+            (
+                Controls {
+                    cursor: Some(Cursor::default()),
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_CURSOR,
+            ),
+            (
+                Controls {
+                    dpad_held: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_DPAD_HELD,
+            ),
+            (
+                Controls {
+                    left_attack: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_LEFT_ATTACK,
+            ),
+            (
+                Controls {
+                    right_attack: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_RIGHT_ATTACK,
+            ),
+            (
+                Controls {
+                    hold_guard: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_HOLD_GUARD,
+            ),
+            (
+                Controls {
+                    toggle_block_look: true,
+                    ..Controls::default()
+                },
+                sys::OGB_CONTROLS_TOGGLE_BLOCK_LOOK,
+            ),
+        ] {
+            assert_eq!(controls.to_raw().flags, flag);
+        }
+        for (scheme, raw) in [
+            (
+                MovementScheme::CameraRelative,
+                sys::OGB_SCHEME_CAMERA_RELATIVE,
+            ),
+            (MovementScheme::AimRelative, sys::OGB_SCHEME_AIM_RELATIVE),
+            (
+                MovementScheme::MoveRelativeAim,
+                sys::OGB_SCHEME_MOVE_RELATIVE_AIM,
+            ),
+            (
+                MovementScheme::AimRelativeSwapped,
+                sys::OGB_SCHEME_AIM_RELATIVE_SWAPPED,
+            ),
+        ] {
+            let controls = Controls {
+                scheme: Some(scheme),
+                ..Controls::default()
+            };
+            assert_eq!(controls.to_raw().scheme, raw);
+        }
+        let raw = Controls {
+            move_keys: [1.0, 2.0],
+            left_stick: [3.0, 4.0],
+            right_stick: [5.0, 6.0],
+            look: [7.0, 8.0],
+            cursor: Some(Cursor {
+                position: [9.0, 10.0],
+                ray_origin: [11.0, 12.0, 13.0],
+                ray_direction: [14.0, 15.0, 16.0],
+            }),
+            ..Controls::default()
+        }
+        .to_raw();
+        assert_eq!(
+            raw.struct_size as usize,
+            core::mem::size_of::<sys::ogb_controls>()
+        );
+        assert_eq!(raw.abi_version, sys::OGB_ABI_VERSION);
+        assert_eq!(
+            (
+                raw.move_keys,
+                raw.left_stick,
+                raw.right_stick,
+                raw.look,
+                raw.cursor_position
+            ),
+            ([1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0], [9.0, 10.0])
+        );
+        assert_eq!(
+            (raw.cursor_ray_origin, raw.cursor_ray_direction),
+            ([11.0, 12.0, 13.0], [14.0, 15.0, 16.0])
+        );
+    }
 }

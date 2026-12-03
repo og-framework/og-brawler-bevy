@@ -12,5 +12,15 @@ publish.workspace = true
 [dependencies]
 og-brawler.workspace = true
 og-terrain.workspace = true
-bevy = { version = "=0.19.1", default-features = false, features = ["std", "bevy_camera"] }
+bevy = { version = "=0.19.1", default-features = false, features = [
+    "std",
+    "bevy_camera",
+    "bevy_asset",
+    "bevy_mesh",
+    "bevy_pbr",
+    "bevy_gizmos",
+    "keyboard",
+    "mouse",
+    "gamepad",
+] }
 log = "0.4.35"

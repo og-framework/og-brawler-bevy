@@ -1,9 +1,13 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # The stand-in app — rationale
 
-For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7): the headless stand-in host. One process is one peer (design D4): an
-authority (`--server`) or a client (`--client … --headless`), each a Bevy app of `MinimalPlugins` and `bevy_og_brawler`'s
-plugin (`BevyOgBrawler-rationale.md`). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
+<!-- lint-external-ref: Window::set_cursor_position -- a method of Bevy 0.19.1's Window (bevy_window), not a name of this tree -->
+<!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
+<!-- lint-external-ref: vec_map -- a crates.io package gilrs depends on, listed in Cargo.lock, not a name of this tree -->
+
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9): the stand-in host. One process is one peer (design D4): an
+authority (`--server`) or a client (`--client`), each a Bevy app of `bevy_og_brawler`'s plugin (`BevyOgBrawler-rationale.md`)
+and either `MinimalPlugins` (headless) or, for a client without `--headless`, Bevy's `DefaultPlugins` and a window (§9). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
 
 <!-- lint-external-ref: multi_threaded -- a Cargo feature of the bevy crate, enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
@@ -13,18 +17,19 @@ plugin (`BevyOgBrawler-rationale.md`). The scenario harness (`Scenario-rationale
 ```
 standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
         [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
-standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>]
-        [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
+standin --client --connect <A:P> [--headless | --screenshot-at <TICK>...] [--bind <A>] [--tag <T>] [--role <R>]
+        [--script <F>] [--epoch-file <F>] [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
 FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]                                  (§6)
 TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
-         [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>]                      (§5, §7, §8)
+         [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>] [--grid-k <1..16>]   (§5, §7, §8, §12)
 standin
 ```
 
 | Argument | Meaning | Default |
 |---|---|---|
 | `--server --port P` | a dedicated authority bound to `<bind>:P` (1–65535) | — |
-| `--client --connect A:P --headless` | a client of the server at the IPv4 `A:P`, bound to an ephemeral port on `<bind>`. `--headless` is required: the windowed client is task 16 | — |
+| `--client --connect A:P` | a client of the server at the IPv4 `A:P`, bound to an ephemeral port on `<bind>`; with `--headless` it has no window, without it it is the windowed client (§9) | — |
+| `--screenshot-at TICK` | windowed client only, repeatable (at most 32): saves a screenshot of the window once the script reaches that tick (§9). A server or a `--headless` client refuses it | none |
 | `--bind A` | the IPv4 address to bind | `127.0.0.1` (loopback only, so no firewall prompt) |
 | `--tag T`, `--role R` | the log goes to `runs/T/R.log`, relative to the working directory (letters, digits, `_`, `-`, `.`) | `standin`; `server` or `client` |
 | `--script F` | the script (§2) | none: no input, no quit |
@@ -56,9 +61,16 @@ One command per line; `#` starts a comment; blank lines are skipped.
 <tick> idle                      local player 0 stands
 <tick> local <i> move <x> <z>    local player i (0 to 3) walks
 <tick> local <i> idle            local player i stands
+<tick> attack left|right <x> <z> local player 0 stands, aims along the unit (x, 0, z) and holds that attack button
+<tick> guard <x> <z>             local player 0 stands, aims along the unit (x, 0, z) and holds the guard
+<tick> local <i> attack …        local player i attacks; `local <i> guard …` guards
 <tick> join_local                ask the server for one more local player (RequestLocalPlayerJoin)
 <tick> leave_local               ask the server to remove the highest local player (RequestLocalPlayerLeave)
 <tick> quit                      stop the session and exit 0
+<tick> key <K> down|up           a synthetic key event; K is W, A, S, D, LeftShift or a digit (--devices, §10)
+<tick> mouse left|right down|up  a synthetic mouse button event (--devices)
+<tick> cursor <x> <y>            a synthetic cursor move to (x, y), logical pixels of the window (--devices)
+<tick> look <dx> <dy>            a synthetic mouse motion, y down (--devices)
 ```
 
 - **The tick** is the script's own clock: `floor((now − epoch) × 60)`, with `now` the host's Unix time. Before the
@@ -70,13 +82,19 @@ One command per line; `#` starts a comment; blank lines are skipped.
   is −z), and `aim_direction` = (x, 0, z), or (0, 0, −1) when both are 0. `idle` is neutral with the aim (0, 0, −1).
   og-brawler's movement reads `moveDirectionWorld` (`BrawlerMovementSimulation.h`), at the shipped walk speed of 1 m/s
   (task 4's notes §4).
+- **`attack left|right x z`** (task 20) is neutral movement with `aim_direction` = (x, 0, z) and `attack_left` or
+  `attack_right` set; **`guard x z`** is the same aim with bit 0 of `flags`, og-brawler's guard (`GUARD_FLAG`). Like
+  `move`, each stays the input until the next command, so a script holds a button for as many ticks as it waits before
+  its `idle`. (x, z) must be finite and of length 1 within 10⁻³. Standing still, either button starts og-brawler's
+  forward swing (`DAttackDirectionClassifier.h`). The `duel` scenario uses them (`Scenario-rationale.md` §9).
 - **The input** goes to the plugin's `LocalScriptedInputs.players[i]` in `First` (`i` 0 without `local`); the plugin
   posts it in `PreUpdate` while a client's session runs. The authority posts nothing (the C side refuses input there,
   `WrongRole`). An index that is not live is dropped and counted by the C ABI, so a script may start a player's input
   before its join is granted.
 - **`join_local` and `leave_local`** write the plugin's request messages in `First`; the plugin sends them in
   `PreUpdate` (`BevyOgBrawler-rationale.md` §9). `join_local` asks for the lowest index not yet wanted and `leave_local`
-  removes the highest wanted one, never player 0, as og-brawler's Tab and End do. Only `move` and `idle` take `local`.
+  removes the highest wanted one, never player 0, as og-brawler's Tab and End do. Only `move`, `idle`, `attack` and
+  `guard` take `local`.
 - **A shared epoch** is how separate processes keep one timeline: the harness writes one file that every process
   reads, as og-sim-session's headless scenario shares `scriptStartSeconds` between its threads.
 
@@ -100,6 +118,7 @@ frame thread drained it, at most one frame after it was written. The stand-in's 
 | `[Standin.Own] sim_id=<N> registered` | a client, the first frame the entity of its local player 0 (`LocalBrawler` index 0) exists |
 | `[Standin.Epoch] epoch=<unix>` | the epoch is known |
 | `[Standin.Script] tick=… step_tick=… command=…` | each script command applied |
+| `[Standin.Device] <command>` | each synthetic device event written (`--devices`, §10) |
 | `[Standin.Quit] tick=<t>` | the script's `quit` |
 | `[Standin.Pose] tick=<t> sim_id=<N> x=… y=… z=…` | the authority only, once per 5 script ticks after the epoch: each brawler with an applied pose, world metres. The coop check reads the server's poses from it (`Scenario-rationale.md` §7) |
 | `[Standin.Exit] code=<c> cause=…` | an error exit (§4) |
@@ -187,3 +206,80 @@ Code 2 and a refused config end the process before the app is built. Every later
 - The conversions are the C ABI's, through og-sim's `WorldAnchor` (task 27; `OgbWorld-rationale.md` §12): the stand-in
   hands world positions in and reads `ogb_pose::world` out, so `[Standin.Trace]` and `[Standin.Pose]` are in world metres
   at any anchor.
+
+## 9. The windowed client (task 16)
+
+A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms run loop:
+- **`DefaultPlugins`** with one 1280×720 window (scale factor forced to 1, so the window and its screenshots are 1280×720
+  on a scaled desktop too), `PresentMode::AutoVsync`, titled with the role. `Last` ends with a sleep that keeps each frame
+  at least 16.67 ms, a 60 fps cap on a display faster than 60 Hz.
+- **`BrawlerRenderPlugin`** (`BevyOgBrawler-rationale.md` §11): the brawlers and the terrain chunks.
+- **The view:** a `Camera3d` (ACES-fitted tonemapping) named in `HostCameraLend`, so the plugin's solo camera places it
+  (`BevyOgBrawler-rationale.md` §11); a directional light of 10 000 lux without shadow maps, an ambient light of 250, and
+  a sky clear colour. The camera's spawn pose is replaced from the first lent frame on.
+- **Screenshots:** F12 saves `<role>_keyNNN_tick<T>.png`; each `--screenshot-at` tick saves `<role>_tickNNNNN.png` in the
+  first frame whose script tick (from the epoch, as the script reads it, §2) is at or past it. Both go to
+  `runs/<tag>/screenshots/` through Bevy's `Screenshot::primary_window()`, so they hold the window's own image, and each
+  logs `[Standin.Screenshot] tick= path=`. A tick the window reaches late is taken late, and the line names the tick it was
+  taken at.
+- **Frame times:** from the session's start, the time between `Update` passes. When the app exits, `Last` logs
+  `[Standin.FrameTime] frames= p50= p99= max=` in milliseconds (nearest-rank percentiles).
+
+The scenario harness still runs headless clients only (`tools/scenario/run.py` passes `--headless`). Task 16's windowed
+run (a server and one windowed client on the terrain walk's script, `Scenario-rationale.md`) used a launcher of its own
+that reuses the harness's functions, and `check.py` with the terrain walk's checks passed it, 16 of 16.
+
+## 10. Devices (task 17b)
+
+`--devices` (clients only) adds `bevy_og_brawler`'s `DeviceControlsPlugin`, so the keyboard, the mouse and the gamepads
+drive the local players through `ogb_peer_set_controls` (`BevyOgBrawler-rationale.md` §12, `OgbControls-rationale.md`).
+A headless client gets Bevy's `InputPlugin` too; the windowed one has it in `DefaultPlugins`. A player driven by its
+devices ignores the script's `move` and `idle` from then on (`OgbCapi-guards.md` G-19); the plugin posts controls for
+local player 0 every frame of the session, so under `--devices` player 0 follows its devices only.
+
+- **Synthetic devices.** The script's `key`, `mouse`, `cursor` and `look` commands write Bevy's own input messages
+  (`KeyboardInput`, `MouseButtonInput`, `CursorMoved`, `MouseMotion`) in `First`, after the script step, to the primary
+  window (a placeholder entity when headless). Bevy's `InputSystems` turn them into `ButtonInput` and
+  `AccumulatedMouseMotion` in `PreUpdate`, and the plugin reads those as it reads real devices. Nothing touches the OS:
+  the cursor is a `CursorMoved` message, never `Window::set_cursor_position`, which would move the real mouse pointer
+  (`BevyOgBrawler-guards.md` G-04). Each event logs `[Standin.Device] <command>`.
+- **A script with a device command needs `--devices`**; without it the stand-in refuses the script at start (exit 2).
+- **Real gamepads.** The stand-in enables Bevy's `bevy_gilrs` feature (only here; `bevy_og_brawler` leaves it to the
+  host, `BevyOgBrawler-rationale.md` §1). The windowed client has `GilrsPlugin` in `DefaultPlugins`; `install` adds it
+  when the app does not have it yet, so a headless `--devices` client reads real gamepads too. gilrs spawns a `Gamepad`
+  entity per connected pad and writes its raw events before `InputSystems`; the plugin reads those entities like any
+  other. Cargo.lock gained 11 packages: `bevy_gilrs`, `gilrs`, `gilrs-core`, `vec_map`, `fnv` and `pkg-config` (MIT or
+  Apache-2.0, as a choice), `objc2-io-kit` (Zlib, Apache-2.0 or MIT), `inotify` and `inotify-sys` (ISC), `libudev-sys`
+  (MIT) and `nix` 0.31.4 (MIT). A Windows build compiles only `bevy_gilrs`, `gilrs`, `gilrs-core`, `vec_map` and
+  `fnv`; the rest are gilrs's Linux and macOS backends and `libudev-sys`'s build tool.
+- **The gilrs check** (`devices.rs`, `the_devices_install_gilrs_and_read_its_gamepad_entities`): a headless
+  `install` has `GilrsPlugin`, and a `Gamepad` entity connected with the messages gilrs's event system writes
+  (`GamepadConnectionEvent` and `RawGamepadEvent`, then a button and an axis) reaches local player 0's controls. gilrs's
+  own state is private, so the test cannot see whether it found the host's devices; with a real pad connected, the
+  test pad is not index 0 and the test checks only that it drives no player that is not live.
+
+## 11. The visualization (task 19)
+
+<!-- lint-external-ref: bevy_gizmos_render -- a Cargo feature of Bevy 0.19.1 (gizmo rendering), enabled in apps/standin/Cargo.toml; the lint does not index Cargo.toml -->
+
+A windowed client adds `bevy_og_brawler`'s `BrawlerVizPlugin` beside `BrawlerRenderPlugin`
+(`BevyOgBrawler-rationale.md` §13), and the app turns on Bevy's `bevy_gizmos_render` feature so the gizmos draw. A
+headless client draws nothing. The task-19 windowed run (`impl/tasks/19/windowed.py`: walk, cursor aim, both attacks,
+guard, hold S and tap the right button for a projectile) logged `[OgBevy.Viz] frames=703 ... capacities=[1664, 1664,
+3968] capacity_changes=0 overflow_total=0`.
+
+## 12. The slot grid K (task 20)
+
+- **`--grid-k <K>`**, only with `--terrain-seed`: K of the terrain's slot grid, 1 to 16 (`MAX_GRID_K`, the ABI's
+  `OGB_MAX_GRID_K`). Anything else is refused (exit 2). `terrain_world` sets `manifest.slots.grid_k` after
+  `WorldManifest::new` and before `WorldConfig::from_manifest`, which copies it into the C manifest. Without the flag the
+  manifest keeps `SlotScheme::STANDIN`, K = 8.
+- K is in the manifest's identity, so every peer of a session takes the same one; another K is another world, and the
+  handshake refuses it. The `[Terrain.World]` line shows it (`K=… slots=…`, slots = K² plus the reserved cells).
+- The `duel` scenario passes `--grid-k 16` to every peer (`Scenario-rationale.md` §9).
+- **The checks:** `args.rs`'s `the_grid_k_takes_1_to_16_and_needs_the_terrain` (0, 17, −1, 8.5 and a word refused, 16
+  without `--terrain-seed` refused), and `main.rs`'s `the_grid_k_reaches_the_world_and_its_range_is_the_librarys` (K
+  reaches the world config; `MAX_GRID_K` passes og-brawler's own check and `MAX_GRID_K + 1` fails it, so the constant
+  cannot drift from the ABI's; K = 16 changes the world identity, K = 8 does not), and
+  `the_grid_k_flag_reaches_the_peer_config` (`--grid-k` through `Args::parse` and `peer_config` reaches the world
+  config, 8 without the flag; it fails if the call drops `args.grid_k`).

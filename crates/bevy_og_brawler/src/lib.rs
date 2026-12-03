@@ -1,23 +1,41 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/BevyOgBrawler-rationale.md · docs/BevyOgBrawler-guards.md
 
+mod camera;
 mod camera_lend;
+mod controls;
+mod render;
 mod terrain;
+mod viz;
 
+pub use camera::{BrawlerCameraSettings, BrawlerCameraView};
 pub use camera_lend::{
     CameraLendPlugin, CameraLendState, HostCameraLend, LentCameraPose, LentPose, SessionEntered,
     SessionLeft, camera_free, camera_lent,
 };
+pub use controls::{
+    ATTACK_BUTTONS, BLOCK_LOOK_KEY, DPAD_BUTTONS, DeviceControlsPlugin, DeviceFrame,
+    GAMEPAD_ATTACK_BUTTONS, GAMEPAD_BLOCK_LOOK_BUTTON, GAMEPAD_HOLD_GUARD_BUTTON, GamepadDevices,
+    HOLD_GUARD_KEY, MOVE_KEYS, PrimaryDevices, SCHEME_KEYS,
+};
+pub use render::{BrawlerRenderAssets, BrawlerRenderPlugin, TerrainChunkMesh};
 pub use terrain::BrawlerTerrain;
+pub use viz::{
+    BrawlerVizAssets, BrawlerVizMesh, BrawlerVizPlugin, BrawlerVizSphere, BrawlerVizStats,
+    VIZ_INDEX_CAPACITY, VIZ_POINT_RADIUS, VIZ_SPHERE_RESOLUTION, VIZ_VERTEX_CAPACITY,
+};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use bevy::ecs::system::SystemParam;
+use bevy::input::InputSystems;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use og_brawler::{
-    Brawler as BrawlerEntry, Counters, DisconnectReason, Error, LinkState, LocalPlayer,
-    LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, PeerInfo, Phase, Pose, Role, ScriptedInput,
+    Brawler as BrawlerEntry, Controls, Counters, DisconnectReason, Error, LinkState, LocalPlayer,
+    LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, PeerInfo, Phase, Pose, PoseFrame, Role,
+    ScriptedInput,
 };
 
 /// The `log` target of this plugin's own lines.
@@ -38,12 +56,17 @@ impl OgBrawlerPlugin {
     }
 }
 
-/// The plugin's system sets: `Frame` and `Lend` in `PreUpdate`, `Present` in `Update`, `Stop` in `Last`.
+/// The plugin's system sets: `Controls`, `Frame`, `Camera` and `Lend` in `PreUpdate`, `Present` in `Update`, `Stop`
+/// in `Last`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OgBrawlerSystems {
+    /// Writes `LocalControls` from the devices, after Bevy's `InputSystems` and before `Frame`.
+    Controls,
     /// Sends the local-player requests, posts the local inputs, runs the peer's frame, starts its session once it can
     /// and refreshes `LocalPlayers`.
     Frame,
+    /// Writes the solo camera's pose into `LentCameraPose`, after `Frame` and before `Lend`.
+    Camera,
     /// Writes the lent pose into the host's camera, after `Frame`.
     Lend,
     /// Spawns and despawns one entity per brawler and writes its pose.
@@ -57,6 +80,7 @@ pub struct BrawlerPeer {
     peer: Peer,
     entries: Vec<BrawlerEntry>,
     poses: Vec<Pose>,
+    frames: Vec<PoseFrame>,
 }
 
 impl BrawlerPeer {
@@ -132,6 +156,13 @@ impl PeerStatus {
 pub struct LocalScriptedInputs {
     /// By local index; `None` posts nothing for that player.
     pub players: [Option<ScriptedInput>; MAX_LOCAL_PLAYERS],
+}
+
+/// The devices of each local player, posted before every frame while the session runs.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct LocalControls {
+    /// By local index; `None` posts nothing for that player.
+    pub players: [Option<Controls>; MAX_LOCAL_PLAYERS],
 }
 
 /// A client's local players as of its last frame, one per index; empty on an authority.
@@ -239,6 +270,58 @@ impl Default for BrawlerPose {
     }
 }
 
+/// A brawler's presentation this frame: og-brawler's pose frame, simulation frame, relative to the anchor.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct BrawlerPoseFrame {
+    /// Whether the peer presented the brawler this frame.
+    pub presented: bool,
+    /// The brawler's tint, an index into og-brawler's palette.
+    pub tint_index: i32,
+    /// Whether one of this client's local players drives the brawler.
+    pub local: bool,
+    /// Whether the brawler stands on supporting ground.
+    pub supported: bool,
+    /// Whether the brawler is frozen.
+    pub frozen: bool,
+    /// The presented root.
+    pub root: Vec3,
+    /// The body's facing.
+    pub facing: Quat,
+    /// The guard's up direction.
+    pub guard_up: Vec3,
+}
+
+impl Default for BrawlerPoseFrame {
+    fn default() -> BrawlerPoseFrame {
+        BrawlerPoseFrame {
+            presented: false,
+            tint_index: 0,
+            local: false,
+            supported: false,
+            frozen: false,
+            root: Vec3::ZERO,
+            facing: Quat::IDENTITY,
+            guard_up: Vec3::Y,
+        }
+    }
+}
+
+impl From<&PoseFrame> for BrawlerPoseFrame {
+    fn from(frame: &PoseFrame) -> BrawlerPoseFrame {
+        let [x, y, z, w] = frame.facing;
+        BrawlerPoseFrame {
+            presented: true,
+            tint_index: frame.tint_index,
+            local: frame.local,
+            supported: frame.supported,
+            frozen: frame.frozen,
+            root: Vec3::from_array(frame.root),
+            facing: Quat::from_xyzw(x, y, z, w),
+            guard_up: Vec3::from_array(frame.guard_up),
+        }
+    }
+}
+
 impl From<&Pose> for BrawlerPose {
     fn from(pose: &Pose) -> BrawlerPose {
         let [x, y, z, w] = pose.rotation;
@@ -270,17 +353,31 @@ impl Plugin for OgBrawlerPlugin {
                     peer,
                     entries: Vec::new(),
                     poses: Vec::new(),
+                    frames: Vec::new(),
                 });
             }
             Err(error) => status.fail(error, "create/open"),
         }
         app.insert_resource(status)
             .init_resource::<LocalScriptedInputs>()
+            .init_resource::<LocalControls>()
             .init_resource::<LocalPlayers>()
             .init_resource::<BrawlerEntities>()
             .add_message::<RequestLocalPlayerJoin>()
             .add_message::<RequestLocalPlayerLeave>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Frame)
+            .configure_sets(
+                PreUpdate,
+                OgBrawlerSystems::Controls
+                    .after(InputSystems)
+                    .before(OgBrawlerSystems::Frame),
+            )
+            .configure_sets(
+                PreUpdate,
+                OgBrawlerSystems::Camera
+                    .after(OgBrawlerSystems::Frame)
+                    .before(OgBrawlerSystems::Lend),
+            )
             .configure_sets(Update, OgBrawlerSystems::Present)
             .configure_sets(Last, OgBrawlerSystems::Stop)
             .add_systems(
@@ -292,6 +389,7 @@ impl Plugin for OgBrawlerPlugin {
             .add_systems(Update, present_brawlers.in_set(OgBrawlerSystems::Present))
             .add_systems(Last, stop_on_exit.in_set(OgBrawlerSystems::Stop));
         camera_lend::install(app);
+        camera::install(app);
     }
 }
 
@@ -317,10 +415,17 @@ fn stream_terrain(
     }
 }
 
+/// What the host posts for its local players each frame: the scripted inputs and the device controls.
+#[derive(SystemParam)]
+struct LocalPosts<'w> {
+    inputs: Res<'w, LocalScriptedInputs>,
+    controls: Res<'w, LocalControls>,
+}
+
 fn drive_peer(
     peer: Option<NonSendMut<BrawlerPeer>>,
     time: Res<Time<Real>>,
-    inputs: Res<LocalScriptedInputs>,
+    posts: LocalPosts,
     mut joins: MessageReader<RequestLocalPlayerJoin>,
     mut leaves: MessageReader<RequestLocalPlayerLeave>,
     mut status: ResMut<PeerStatus>,
@@ -337,7 +442,8 @@ fn drive_peer(
     let frame = Frame {
         delta: time.delta(),
         requests: &requests,
-        inputs: &inputs,
+        inputs: &posts.inputs,
+        controls: &posts.controls,
     };
     drive(&mut peer.peer, &frame, &mut status, &mut local_players);
 }
@@ -346,6 +452,7 @@ struct Frame<'a> {
     delta: Duration,
     requests: &'a [LocalPlayerOp],
     inputs: &'a LocalScriptedInputs,
+    controls: &'a LocalControls,
 }
 
 trait FrameDoor {
@@ -355,6 +462,7 @@ trait FrameDoor {
         local_index: u8,
         input: &ScriptedInput,
     ) -> og_brawler::Result<()>;
+    fn set_controls(&mut self, local_index: u8, controls: &Controls) -> og_brawler::Result<()>;
     fn frame(&mut self, frame_delta: Duration) -> og_brawler::Result<()>;
     fn start_session(&mut self) -> og_brawler::Result<()>;
     fn info(&self) -> og_brawler::Result<PeerInfo>;
@@ -376,6 +484,10 @@ impl FrameDoor for Peer {
         input: &ScriptedInput,
     ) -> og_brawler::Result<()> {
         Peer::set_scripted_input(self, local_index, input)
+    }
+
+    fn set_controls(&mut self, local_index: u8, controls: &Controls) -> og_brawler::Result<()> {
+        Peer::set_controls(self, local_index, controls)
     }
 
     fn frame(&mut self, frame_delta: Duration) -> og_brawler::Result<()> {
@@ -471,6 +583,13 @@ fn drive<P: FrameDoor>(
                 status.fail(error, "set_scripted_input");
             }
         }
+        for (local_index, controls) in (0u8..).zip(frame.controls.players.iter()) {
+            if let Some(controls) = controls
+                && let Err(error) = peer.set_controls(local_index, controls)
+            {
+                status.fail(error, "set_controls");
+            }
+        }
     }
     if let Err(error) = peer.frame(frame.delta) {
         status.fail(error, "frame");
@@ -508,7 +627,7 @@ fn present_brawlers(
     mut commands: Commands,
     peer: Option<NonSendMut<BrawlerPeer>>,
     mut entities: ResMut<BrawlerEntities>,
-    mut poses: Query<&mut BrawlerPose>,
+    mut poses: Query<(&mut BrawlerPose, &mut BrawlerPoseFrame)>,
     mut status: ResMut<PeerStatus>,
 ) {
     let Some(mut peer) = peer else {
@@ -521,6 +640,7 @@ fn present_brawlers(
         peer,
         entries,
         poses: pose_list,
+        frames,
     } = &mut *peer;
     if let Err(error) = peer.brawlers_into(entries) {
         status.fail(error, "brawlers");
@@ -533,9 +653,23 @@ fn present_brawlers(
     }
     for pose in pose_list.iter() {
         if let Some(entity) = entities.get(pose.sim_id)
-            && let Ok(mut target) = poses.get_mut(entity)
+            && let Ok((mut target, _)) = poses.get_mut(entity)
         {
             *target = BrawlerPose::from(pose);
+        }
+    }
+    if let Err(error) = peer.present_into(frames) {
+        status.fail(error, "present");
+        return;
+    }
+    for (_, mut frame) in poses.iter_mut() {
+        frame.presented = false;
+    }
+    for frame in frames.iter() {
+        if let Some(entity) = entities.get(frame.sim_id)
+            && let Ok((_, mut target)) = poses.get_mut(entity)
+        {
+            *target = BrawlerPoseFrame::from(frame);
         }
     }
 }
@@ -571,6 +705,7 @@ fn sync_brawlers(
                 is_local: entry.is_local,
             },
             BrawlerPose::default(),
+            BrawlerPoseFrame::default(),
         ));
         if let Some(local_index) = local_index {
             spawned.insert(LocalBrawler { local_index });
@@ -722,6 +857,15 @@ mod tests {
             Ok(())
         }
 
+        fn set_controls(
+            &mut self,
+            local_index: u8,
+            _controls: &Controls,
+        ) -> og_brawler::Result<()> {
+            self.record(format!("controls {local_index}"));
+            Ok(())
+        }
+
         fn frame(&mut self, _frame_delta: Duration) -> og_brawler::Result<()> {
             self.record("frame".to_owned());
             Ok(())
@@ -791,6 +935,7 @@ mod tests {
             delta: Duration::from_millis(10),
             requests,
             inputs,
+            controls: &LocalControls::default(),
         };
         drive(peer, &frame, status, players);
     }
@@ -814,6 +959,38 @@ mod tests {
         assert_eq!(
             peer.take(),
             ["input 0", "input 2", "frame", "local_players"]
+        );
+        assert_eq!(status.error, None);
+    }
+
+    #[test]
+    fn a_started_client_posts_every_local_controls_before_its_frame_and_an_opened_one_none() {
+        let mut controls = LocalControls::default();
+        controls.players[0] = Some(Controls::default());
+        controls.players[3] = Some(Controls::default());
+        let started_frame = |peer: &mut Recorder, status: &mut PeerStatus| {
+            let frame = Frame {
+                delta: Duration::from_millis(10),
+                requests: &[],
+                inputs: &inputs_for(&[1]),
+                controls: &controls,
+            };
+            drive(peer, &frame, status, &mut LocalPlayers::default());
+        };
+        let mut peer = Recorder::new(true);
+        let mut status = opened_client();
+        started_frame(&mut peer, &mut status);
+        assert_eq!(peer.take(), ["frame", "start", "local_players"]);
+        started_frame(&mut peer, &mut status);
+        assert_eq!(
+            peer.take(),
+            [
+                "input 1",
+                "controls 0",
+                "controls 3",
+                "frame",
+                "local_players"
+            ]
         );
         assert_eq!(status.error, None);
     }

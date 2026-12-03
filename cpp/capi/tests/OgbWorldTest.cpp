@@ -8,9 +8,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
+#include <cstdio>
 #include <limits>
+#include <map>
+#include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../OgbWorldStream.h"
@@ -351,8 +357,8 @@ TEST_CASE("OgbWorld.ThePeerWantsTheTargetsChunksAndStartsOnlyWhenAllAreOffered",
 		CHECK(chunk.cols == 33u);
 		CHECK(chunk.rows == 33u);
 	}
-	const std::set<std::pair<int, int>> expected{ { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 0, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 },
-		{ 1, 1 } };
+	const std::set<std::pair<int, int>> expected{ { -2, -1 }, { -2, 0 }, { -1, -2 }, { -1, -1 }, { -1, 0 }, { -1, 1 }, { 0, -2 },
+		{ 0, -1 }, { 0, 0 }, { 0, 1 }, { 1, -2 }, { 1, -1 }, { 1, 0 }, { 1, 1 } };
 	CHECK(coords == expected);
 
 	TerrainHost terrain(manifest, 1u);
@@ -396,9 +402,9 @@ TEST_CASE("OgbWorld.ThePeerWantsTheTargetsChunksAndStartsOnlyWhenAllAreOffered",
 	CHECK(wantedOf(peer).empty());
 	CHECK(ogb_peer_start_session(peer) == OGB_OK);
 	const ogb_counters counters = countersOf(peer);
-	CHECK(counters.chunks_added == 9u);
-	CHECK(counters.chunks_loaded == 9u);
-	CHECK(log.count("[Terrain.Chunk] op=add") == 9u);
+	CHECK(counters.chunks_added == 14u);
+	CHECK(counters.chunks_loaded == 14u);
+	CHECK(log.count("[Terrain.Chunk] op=add") == 14u);
 	CHECK(log.count("[Terrain.World] role=authority cells=32") == 1u);
 	CHECK(log.count("[StaticStream.Guard]") == 1u);
 	CHECK(ogb_peer_stop(peer) == OGB_OK);
@@ -421,7 +427,8 @@ TEST_CASE("OgbWorld.ThePolicyTicksAndKillMarginReachTheGuardAndTheWorldLines", "
 	ogb_peer* peer = nullptr;
 	REQUIRE(ogb_peer_create_world(&config, &manifest, &peer) == OGB_OK);
 	CHECK(log.count("lead=1 inputDelay=2 margin=3 remoteHorizon=3 guardTicks=30") == 1u);
-	CHECK(log.count("heights=-1.000..4.000 encoding=f32 K=5 slots=25 bodiesPerSlot=1 targets=1 startSet=9 killPlane=-8.500") == 1u);
+	CHECK(log.count("heights=-1.000..4.000 encoding=f32 K=5 slots=39 bodiesPerSlot=1 targets=8 startSet=14 killPlane=-8.500 reserved=14")
+		== 1u);
 	CHECK(ogb_peer_destroy(peer) == OGB_OK);
 }
 
@@ -480,20 +487,591 @@ TEST_CASE("OgbWorld.TheStreamerLoadsAheadOfAWalkAndEvictsBehindAfterTheDelay", "
 	CHECK(walking.loadedCount() < walking.slotCount());
 }
 
-TEST_CASE("OgbWorld.TheStreamerHoldsTargetsAndRefusesASlotCollision", "[ogb]")
+TEST_CASE("OgbWorld.TheStreamerHoldsTargetsInReservedSlotsAndNeverRefusesThem", "[ogb]")
 {
 	ogbWorld::Streamer targets(unitSetup(2u, { glm::vec3(8.f, 0.f, 8.f) }));
-	const std::vector<StaticStreamBatch> startSet = targets.wanted();
-	CHECK(!startSet.empty());
+	CHECK(targets.reservedCount() == 9u);
+	CHECK(targets.slotCount() == 13u);
+	std::set<std::pair<int, int>> startSet;
+	for (const StaticStreamBatch& batch : targets.wanted())
+		startSet.emplace(gridBatchX(batch.key), gridBatchZ(batch.key));
+	const std::set<std::pair<int, int>> around{ { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 0, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 },
+		{ 1, 1 } };
+	CHECK(startSet == around);
 	CHECK(!targets.startReady());
 	offerAllWanted(targets);
 	CHECK(targets.startReady());
 	const ogbWorld::FrameReport started = targets.start(0u);
-	CHECK(addedOf(started).size() + started.collisionOnsets.size() >= startSet.size());
-	CHECK(targets.counts().collisions >= 1u);
-	CHECK(started.collisionOnsets.size() >= 1u);
+	CHECK(started.collisionOnsets.empty());
+	CHECK(addedOf(started) == around);
+	std::set<std::uint32_t> slots;
+	for (const ogbWorld::Change& change : started.changes)
+		slots.insert(change.batch.slot);
+	CHECK(slots == std::set<std::uint32_t>{ 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u });
 	const ogbWorld::FrameReport again = targets.frame(1u, {});
 	CHECK(again.collisionOnsets.empty());
+	CHECK(again.changes.empty());
+	CHECK(targets.counts().collisions == 0u);
+}
+
+TEST_CASE("OgbWorld.AGridSlotCollisionBetweenBodiesIsStillRefusedAndCounted", "[ogb]")
+{
+	ogbWorld::Streamer streamer(unitSetup(2u, {}));
+	CHECK(streamer.reservedCount() == 0u);
+	CHECK(streamer.slotCount() == 4u);
+	REQUIRE(streamer.start(0u).changes.empty());
+	const glm::vec3 body(8.f, 0.f, 8.f);
+	const ogbWorld::FrameReport first = streamer.frame(1u, std::span<const glm::vec3>(&body, 1u));
+	CHECK(first.collisionOnsets.size() >= 1u);
+	CHECK(streamer.counts().collisions >= 1u);
+}
+
+TEST_CASE("OgbWorld.TheCombinedIdentityTakesTheReservedSetAndNotTicksWithinOneRing", "[ogb]")
+{
+	LogCapture log;
+	ogb_peer_config config = authorityConfig();
+	setSpawnPoints(config, { { 20.f, 3.f, 20.f } });
+	std::map<std::uint32_t, std::array<std::uint8_t, 32>> combined;
+	std::map<std::uint32_t, std::array<std::uint8_t, 32>> world;
+	for (const std::uint32_t margin : { 4u, 81u, 82u })
+	{
+		ogb_world_manifest manifest = terrainManifest(64u);
+		manifest.margin_ticks = margin;
+		REQUIRE(ogb_peer_config_world_identity(&config, &manifest, combined[margin].data()) == OGB_OK);
+		world[margin] = identityOf(manifest);
+		ogb_peer* peer = nullptr;
+		REQUIRE(ogb_peer_create_world(&config, &manifest, &peer) == OGB_OK);
+		CHECK(ogb_peer_destroy(peer) == OGB_OK);
+	}
+	CHECK(combined[4u] == combined[81u]);
+	CHECK(combined[81u] != combined[82u]);
+	CHECK(world[4u] == world[81u]);
+	CHECK(world[81u] == world[82u]);
+	const std::vector<std::string> guards = log.matching("[StaticStream.Guard]");
+	const std::vector<std::string> worlds = log.matching("[Terrain.World]");
+	REQUIRE(guards.size() == 3u);
+	REQUIRE(worlds.size() == 3u);
+	CHECK(guards[0].find(" G=27.359 ") != std::string::npos);
+	CHECK(guards[0].find(" target=64.000 ") != std::string::npos);
+	CHECK(guards[1].find(" G=63.657 ") != std::string::npos);
+	CHECK(guards[1].find(" target=64.000 ") != std::string::npos);
+	CHECK(guards[2].find(" G=64.128 ") != std::string::npos);
+	CHECK(guards[2].find(" target=128.000 ") != std::string::npos);
+	CHECK(worlds[0].ends_with(" reserved=14"));
+	CHECK(worlds[1].ends_with(" reserved=14"));
+	CHECK(worlds[2].ends_with(" reserved=28"));
+}
+
+namespace
+{
+ogbWorld::Chunk flatChunkOf(std::int32_t cx, std::int32_t cz, std::uint32_t cells)
+{
+	ogbWorld::Chunk chunk;
+	chunk.cx = cx;
+	chunk.cz = cz;
+	chunk.heights.assign(static_cast<std::size_t>(cells + 1u) * (cells + 1u), 0.f);
+	return chunk;
+}
+
+ogbWorld::StreamerSetup chunkSetup(std::uint32_t cells, std::vector<glm::vec3> targets)
+{
+	ogbWorld::StreamerSetup setup = unitSetup(8u, std::move(targets));
+	setup.lattice.cells = cells;
+	const double span = static_cast<double>(cells);
+	const double relief = static_cast<double>(setup.lattice.maxY) - static_cast<double>(setup.lattice.minY);
+	setup.config = staticStreamConfig(setup.guard, static_cast<float>(std::sqrt(2.0 * span * span + relief * relief)),
+		static_cast<float>(span), setup.ringDepthTicks);
+	return setup;
+}
+
+std::vector<StaticStreamBatch> discOf(const ogbWorld::StreamerSetup& setup, const glm::vec3& centre)
+{
+	return gridBatchesNear(setup.lattice.grid(), GridSlotAssigner{ setup.gridK, 0u }, std::span<const glm::vec3>(&centre, 1u),
+		setup.config.teleportTargetRadiusMetres);
+}
+
+std::set<std::uint32_t> slotsOf(const std::vector<StaticStreamBatch>& batches)
+{
+	std::set<std::uint32_t> slots;
+	for (const StaticStreamBatch& batch : batches)
+		slots.insert(batch.slot);
+	return slots;
+}
+
+void offerAllWantedOf(ogbWorld::Streamer& streamer, std::uint32_t cells)
+{
+	for (const StaticStreamBatch& batch : streamer.wanted())
+		REQUIRE(streamer.offer(flatChunkOf(gridBatchX(batch.key), gridBatchZ(batch.key), cells)) == ogbWorld::OfferOutcome::Accepted);
+}
+
+ogbWorld::StreamerSetup shippedGuardSetup(double chunkMetres, float bodyRadiusMetres)
+{
+	ogbWorld::StreamerSetup setup;
+	StaticStreamGuardInputs inputs;
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ 20.f, 20.f });
+	inputs.tickSeconds = 1.0 / 60.0;
+	inputs.rollbackWindowTicks = 20u;
+	inputs.clientLeadTicks = 6u;
+	inputs.inputDelayTicks = 7u;
+	inputs.marginTicks = 4u;
+	inputs.bodyRadiusMetres = bodyRadiusMetres;
+	setup.guard = staticStreamGuard(inputs);
+	setup.ringDepthTicks = 22u;
+	const double relief = 5.0;
+	setup.config = staticStreamConfig(setup.guard, static_cast<float>(std::sqrt(2.0 * chunkMetres * chunkMetres + relief * relief)),
+		static_cast<float>(chunkMetres), setup.ringDepthTicks);
+	return setup;
+}
+} // namespace
+
+namespace
+{
+ogbWorld::StreamerSetup roamingSetup(std::vector<glm::vec3> targets)
+{
+	ogbWorld::StreamerSetup setup;
+	setup.lattice.cells = 64u;
+	setup.lattice.minY = -6.f;
+	setup.lattice.maxY = 6.f;
+	setup.gridK = 8u;
+	StaticStreamGuardInputs inputs;
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ 20.f, 0.f });
+	inputs.velocityWriters.push_back(StaticStreamVelocityBound{ 0.f, 20.f });
+	inputs.tickSeconds = 1.0 / 60.0;
+	inputs.rollbackWindowTicks = 20u;
+	inputs.clientLeadTicks = 6u;
+	inputs.inputDelayTicks = 7u;
+	inputs.marginTicks = 4u;
+	inputs.bodyRadiusMetres = 0.96f;
+	setup.guard = staticStreamGuard(inputs);
+	setup.ringDepthTicks = 22u;
+	const double span = setup.lattice.chunkMetres();
+	const double relief = static_cast<double>(setup.lattice.maxY) - static_cast<double>(setup.lattice.minY);
+	setup.config = staticStreamConfig(setup.guard, static_cast<float>(std::sqrt(2.0 * span * span + relief * relief)),
+		static_cast<float>(span), setup.ringDepthTicks);
+	setup.targets = std::move(targets);
+	setup.categories = CollisionCategories::single(0u);
+	setup.blocking = CollisionCategories{ 1u };
+	return setup;
+}
+} // namespace
+
+TEST_CASE("OgbWorld.ARoamingBodyCrossesTheImagesOfTheSpawnRingsCellsWithNoRefusal", "[ogb]")
+{
+	constexpr std::uint32_t kCells = 64u;
+	const glm::vec3 centre(55.f, 0.f, 58.f);
+	std::vector<glm::vec3> ring;
+	for (std::uint32_t index = 0u; index < 8u; ++index)
+	{
+		const float angle = 6.28318530717958647692f * static_cast<float>(index) / 8.f;
+		ring.push_back(centre + glm::vec3(3.f * std::cos(angle), 0.f, 3.f * std::sin(angle)));
+	}
+	ogbWorld::Streamer streamer(roamingSetup(ring));
+	const ogbWorld::StreamerSetup& setup = streamer.setup();
+	REQUIRE(setup.guard.guardMetres == Catch::Approx(27.359).margin(0.001));
+	REQUIRE(setup.config.loadRadiusMetres == Catch::Approx(118.660).margin(0.001));
+	REQUIRE(setup.config.teleportTargetRadiusMetres == 64.f);
+	CHECK(streamer.reservedCount() == 8u);
+	CHECK(streamer.slotCount() == 72u);
+
+	std::map<std::uint64_t, std::uint32_t> loaded;
+	const auto apply = [&loaded](const ogbWorld::FrameReport& report)
+	{
+		for (const ogbWorld::Change& change : report.changes)
+		{
+			if (change.op == ogbWorld::ChangeOp::Add)
+				loaded[change.batch.key.value] = change.batch.slot;
+			else
+				loaded.erase(change.batch.key.value);
+		}
+	};
+	offerAllWantedOf(streamer, kCells);
+	const ogbWorld::FrameReport started = streamer.start(0u);
+	CHECK(started.collisionOnsets.empty());
+	apply(started);
+
+	const StaticBatchGrid grid = setup.lattice.grid();
+	const ReservedGridSlotAssigner slots = ogbWorld::targetSlotsOf(setup);
+	std::uint32_t onsets = 0u;
+	std::uint32_t missingTicks = 0u;
+	std::optional<float> firstOnsetX;
+	std::optional<float> firstMissingX;
+	glm::vec3 body = centre;
+	for (std::uint32_t tick = 1u; body.x < 700.f; ++tick)
+	{
+		body.x = static_cast<float>(55.0 + static_cast<double>(tick) * 8.0 / 60.0);
+		const ogbWorld::FrameReport report = streamer.frame(tick, std::span<const glm::vec3>(&body, 1u));
+		apply(report);
+		if (!report.collisionOnsets.empty() && !firstOnsetX.has_value())
+			firstOnsetX = body.x;
+		onsets += static_cast<std::uint32_t>(report.collisionOnsets.size());
+		bool missing = false;
+		for (const StaticStreamBatch& batch : gridBatchesNear(grid, slots, std::span<const glm::vec3>(&body, 1u), setup.guard.guardMetres))
+			missing = missing || !loaded.contains(batch.key.value);
+		if (missing && !firstMissingX.has_value())
+			firstMissingX = body.x;
+		missingTicks += missing ? 1u : 0u;
+		offerAllWantedOf(streamer, kCells);
+	}
+	INFO("first onset at x " << firstOnsetX.value_or(-1.f) << ", first tick with a cell within G unloaded at x "
+		<< firstMissingX.value_or(-1.f));
+	CHECK(onsets == 0u);
+	CHECK(missingTicks == 0u);
+	CHECK(streamer.counts().collisions == 0u);
+	REQUIRE(slots.reserved().size() == 8u);
+	for (std::size_t index = 0u; index < slots.reserved().size(); ++index)
+	{
+		const auto found = loaded.find(slots.reserved()[index].value);
+		REQUIRE(found != loaded.end());
+		CHECK(found->second == 64u + index);
+	}
+}
+
+TEST_CASE("OgbWorld.TheStartGroundIsTheTargetDiscAndCountsOnlyAppliedAdds", "[ogb]")
+{
+	const glm::vec3 spawn(8.f, 0.f, 8.f);
+	ogbWorld::Streamer streamer(unitSetup(8u, { spawn }));
+	offerAllWanted(streamer);
+	const ogbWorld::FrameReport started = streamer.start(0u);
+	REQUIRE(started.collisionOnsets.empty());
+	std::uint64_t lastIndex = 0u;
+	for (const ogbWorld::Change& change : started.changes)
+		CHECK(change.index == ++lastIndex);
+	REQUIRE(lastIndex > 0u);
+
+	const ogbWorld::StreamerSetup& setup = streamer.setup();
+	const float radius = setup.config.teleportTargetRadiusMetres;
+	const glm::vec3 start(198.f, 0.f, 198.f);
+	std::vector<StaticStreamBatch> disc = discOf(setup, start);
+	REQUIRE(disc.size() == 9u);
+	for (const std::uint32_t slot : slotsOf(disc))
+		REQUIRE(!slotsOf(discOf(setup, spawn)).contains(slot));
+	const auto centreDistance = [&setup](const StaticStreamBatch& batch, const glm::vec3& point)
+	{
+		const double half = setup.lattice.chunkMetres() / 2.0;
+		const double x = static_cast<double>(gridBatchX(batch.key)) * setup.lattice.chunkMetres() + half - static_cast<double>(point.x);
+		const double z = static_cast<double>(gridBatchZ(batch.key)) * setup.lattice.chunkMetres() + half - static_cast<double>(point.z);
+		return std::sqrt(x * x + z * z);
+	};
+	std::stable_partition(disc.begin(), disc.end(),
+		[&](const StaticStreamBatch& batch) { return centreDistance(batch, start) <= static_cast<double>(radius); });
+	REQUIRE(centreDistance(disc.back(), start) > static_cast<double>(radius));
+
+	streamer.setStartTargets({ start });
+	std::uint32_t tick = 1u;
+	CHECK(streamer.frame(tick++, {}).changes.empty());
+	CHECK(streamer.wanted().size() == disc.size());
+	for (std::size_t index = 0u; index < disc.size(); ++index)
+	{
+		const StaticStreamBatch& batch = disc[index];
+		INFO("offer " << index << ": chunk " << gridBatchX(batch.key) << "," << gridBatchZ(batch.key) << ", centre "
+			<< centreDistance(batch, start) << " m from the start");
+		const ogbWorld::GroundCheck missing = streamer.groundApplied(start, std::numeric_limits<std::uint64_t>::max());
+		CHECK(!missing.applied);
+		CHECK(missing.collided.empty());
+		REQUIRE(streamer.offer(flatChunk(gridBatchX(batch.key), gridBatchZ(batch.key))) == ogbWorld::OfferOutcome::Accepted);
+		const ogbWorld::FrameReport report = streamer.frame(tick++, {});
+		REQUIRE(report.changes.size() == 1u);
+		CHECK(report.changes.front().op == ogbWorld::ChangeOp::Add);
+		CHECK(report.changes.front().index == lastIndex + 1u);
+		CHECK(report.collisionOnsets.empty());
+		lastIndex = report.changes.front().index;
+	}
+	const ogbWorld::GroundCheck applied = streamer.groundApplied(start, lastIndex);
+	CHECK(applied.applied);
+	CHECK(applied.collided.empty());
+	CHECK(!streamer.groundApplied(start, lastIndex - 1u).applied);
+	CHECK(!streamer.groundApplied(start, 0u).applied);
+}
+
+TEST_CASE("OgbWorld.AStartDiscBatchRefusedForASlotCollisionIsListedAndSkipped", "[ogb]")
+{
+	constexpr std::uint32_t kCells = 64u;
+	const glm::vec3 spawn(0.f, 0.f, 0.f);
+	ogbWorld::Streamer streamer(chunkSetup(kCells, { spawn }));
+	const ogbWorld::StreamerSetup& setup = streamer.setup();
+	REQUIRE(setup.gridK == 8u);
+	REQUIRE(setup.lattice.chunkMetres() == 64.0);
+	offerAllWantedOf(streamer, kCells);
+	std::uint64_t lastIndex = 0u;
+	const auto record = [&lastIndex](const ogbWorld::FrameReport& report)
+	{
+		for (const ogbWorld::Change& change : report.changes)
+			lastIndex = std::max(lastIndex, change.index);
+	};
+	const ogbWorld::FrameReport started = streamer.start(0u);
+	REQUIRE(started.collisionOnsets.empty());
+	record(started);
+
+	const auto sharingOneSlot = [&setup](const std::vector<StaticStreamBatch>& heldDisc)
+	{
+		std::set<std::uint64_t> heldKeys;
+		for (const StaticStreamBatch& batch : heldDisc)
+			heldKeys.insert(batch.key.value);
+		const std::set<std::uint32_t> heldSlots = slotsOf(heldDisc);
+		for (int cx = 9; cx < 16; ++cx)
+		{
+			for (int cz = 9; cz < 16; ++cz)
+			{
+				for (const float offset : { 0.f, 16.f, 32.f, 48.f })
+				{
+					const glm::vec3 candidate(static_cast<float>(cx) * 64.f + offset, 0.f, static_cast<float>(cz) * 64.f + offset);
+					std::vector<StaticBatchKey> sharing;
+					for (const StaticStreamBatch& batch : discOf(setup, candidate))
+					{
+						if (heldSlots.contains(batch.slot) && !heldKeys.contains(batch.key.value))
+							sharing.push_back(batch.key);
+					}
+					if (sharing.size() == 1u)
+						return std::optional<std::pair<glm::vec3, StaticBatchKey>>{ std::pair{ candidate, sharing.front() } };
+				}
+			}
+		}
+		return std::optional<std::pair<glm::vec3, StaticBatchKey>>{};
+	};
+
+	std::uint32_t tick = 1u;
+	const auto image = sharingOneSlot(discOf(setup, spawn));
+	REQUIRE(image.has_value());
+	streamer.setStartTargets({ image->first });
+	const ogbWorld::FrameReport reserved = streamer.frame(tick++, {});
+	record(reserved);
+	CHECK(reserved.collisionOnsets.empty());
+	CHECK(streamer.groundApplied(image->first, std::numeric_limits<std::uint64_t>::max()).collided.empty());
+
+	const glm::vec3 holder(-288.f, 0.f, -288.f);
+	const std::vector<StaticStreamBatch> holderDisc = discOf(setup, holder);
+	const ReservedGridSlotAssigner spawnSlots = ogbWorld::targetSlotsOf(setup);
+	for (const StaticStreamBatch& batch : holderDisc)
+		REQUIRE(!std::binary_search(spawnSlots.reserved().begin(), spawnSlots.reserved().end(), batch.key));
+	streamer.setStartTargets({ holder });
+	record(streamer.frame(tick++, {}));
+	offerAllWantedOf(streamer, kCells);
+	const ogbWorld::FrameReport held = streamer.frame(tick++, {});
+	record(held);
+	REQUIRE(held.collisionOnsets.empty());
+	REQUIRE(addedOf(held).size() == holderDisc.size());
+
+	const auto found = sharingOneSlot(holderDisc);
+	REQUIRE(found.has_value());
+	const std::optional<glm::vec3> start = found->first;
+	const StaticBatchKey refused = found->second;
+	INFO("start (" << start->x << ", " << start->z << "), refused chunk " << gridBatchX(refused) << "," << gridBatchZ(refused));
+
+	streamer.setStartTargets({ holder, *start });
+	const ogbWorld::FrameReport first = streamer.frame(tick++, {});
+	record(first);
+	REQUIRE(first.collisionOnsets.size() == 1u);
+	CHECK(first.collisionOnsets.front().refused.key == refused);
+	const ogbWorld::GroundCheck waiting = streamer.groundApplied(*start, std::numeric_limits<std::uint64_t>::max());
+	CHECK(!waiting.applied);
+	REQUIRE(waiting.collided.size() == 1u);
+	CHECK(waiting.collided.front() == refused);
+
+	std::size_t offered = 0u;
+	for (const StaticStreamBatch& batch : streamer.wanted())
+	{
+		if (batch.key == refused)
+			continue;
+		REQUIRE(streamer.offer(flatChunkOf(gridBatchX(batch.key), gridBatchZ(batch.key), kCells)) == ogbWorld::OfferOutcome::Accepted);
+		++offered;
+	}
+	CHECK(offered == discOf(setup, *start).size() - 1u);
+	record(streamer.frame(tick++, {}));
+
+	const ogbWorld::GroundCheck ground = streamer.groundApplied(*start, lastIndex);
+	CHECK(ground.applied);
+	REQUIRE(ground.collided.size() == 1u);
+	CHECK(ground.collided.front() == refused);
+	CHECK(ground.needed > 0u);
+	CHECK(ground.needed <= lastIndex);
+	CHECK(!streamer.groundApplied(*start, ground.needed - 1u).applied);
+	CHECK(streamer.groundApplied(*start, ground.needed).applied);
+}
+
+TEST_CASE("OgbWorld.AStartTargetHoldsItsDiscUntilTheBrawlerIsCounted", "[ogb]")
+{
+	constexpr std::uint32_t kCells = 64u;
+	constexpr std::uint32_t kSimId = 3u;
+	const glm::vec3 spawn(0.f, 0.f, 0.f);
+	ogbWorld::Streamer streamer(chunkSetup(kCells, { spawn }));
+	const ogbWorld::StreamerSetup& setup = streamer.setup();
+	REQUIRE(setup.lattice.chunkMetres() == 64.0);
+	REQUIRE(setup.config.teleportTargetRadiusMetres == 64.f);
+	offerAllWantedOf(streamer, kCells);
+
+	const glm::vec3 start(736.f, 0.f, 736.f);
+	const std::vector<StaticStreamBatch> disc = discOf(setup, start);
+	std::set<std::pair<int, int>> discKeys;
+	std::set<int> columns;
+	for (const StaticStreamBatch& batch : disc)
+	{
+		discKeys.emplace(gridBatchX(batch.key), gridBatchZ(batch.key));
+		columns.insert(gridBatchX(batch.key));
+	}
+	CHECK(columns == std::set<int>{ 10, 11, 12 });
+	for (const std::uint32_t slot : slotsOf(disc))
+		REQUIRE(!slotsOf(discOf(setup, spawn)).contains(slot));
+	const auto held = std::find_if(disc.begin(), disc.end(), [&start](const StaticStreamBatch& batch)
+	{
+		const float nearest = std::sqrt(staticStreamNearestSquared(std::span<const glm::vec3>(&start, 1u), batch));
+		return nearest >= 40.f && nearest <= 64.f;
+	});
+	REQUIRE(held != disc.end());
+	const std::pair<int, int> heldKey{ gridBatchX(held->key), gridBatchZ(held->key) };
+
+	ogbWorld::StartTargets starts;
+	std::uint32_t tick = 0u;
+	std::uint64_t lastIndex = 0u;
+	std::uint32_t discRemoves = 0u;
+	std::uint32_t lates = 0u;
+	std::uint32_t collisions = 0u;
+	const auto record = [&](const ogbWorld::FrameReport& report)
+	{
+		for (const ogbWorld::Change& change : report.changes)
+		{
+			lastIndex = std::max(lastIndex, change.index);
+			if (change.op == ogbWorld::ChangeOp::Remove && discKeys.contains({ gridBatchX(change.batch.key), gridBatchZ(change.batch.key) }))
+			{
+				UNSCOPED_INFO("tick " << tick << ": removed " << gridBatchX(change.batch.key) << "," << gridBatchZ(change.batch.key));
+				++discRemoves;
+			}
+		}
+		for (const ogbWorld::Late& late : report.lateOnsets)
+			UNSCOPED_INFO("tick " << tick << ": late " << gridBatchX(late.batch.key) << "," << gridBatchZ(late.batch.key));
+		lates += static_cast<std::uint32_t>(report.lateOnsets.size());
+		collisions += static_cast<std::uint32_t>(report.collisionOnsets.size());
+	};
+	const auto frameWith = [&](std::span<const glm::vec3> bodies)
+	{
+		starts.keepListed([](std::uint32_t) { return true; });
+		streamer.setStartTargets(starts.targets());
+		record(streamer.frame(++tick, bodies));
+	};
+	record(streamer.start(0u));
+
+	starts.noteWaiting(kSimId, start);
+	frameWith({});
+	for (const StaticStreamBatch& batch : streamer.wanted())
+	{
+		if (std::pair<int, int>{ gridBatchX(batch.key), gridBatchZ(batch.key) } != heldKey)
+			REQUIRE(streamer.offer(flatChunkOf(gridBatchX(batch.key), gridBatchZ(batch.key), kCells)) == ogbWorld::OfferOutcome::Accepted);
+	}
+	const std::uint32_t firstAdds = tick + 1u;
+	while (tick < firstAdds + setup.config.evictDelayTicks + 8u)
+	{
+		starts.noteWaiting(kSimId, start);
+		frameWith({});
+		CHECK(!streamer.groundApplied(start, lastIndex).applied);
+	}
+	REQUIRE(streamer.offer(flatChunkOf(heldKey.first, heldKey.second, kCells)) == ogbWorld::OfferOutcome::Accepted);
+	bool applied = false;
+	for (int frame = 0; frame < 8 && !applied; ++frame)
+	{
+		starts.noteWaiting(kSimId, start);
+		frameWith({});
+		applied = streamer.groundApplied(start, lastIndex).applied;
+	}
+	REQUIRE(applied);
+
+	starts.approve(kSimId, start);
+	for (int frame = 0; frame < 3; ++frame)
+		frameWith({});
+	CHECK(starts.contains(kSimId));
+	frameWith(std::span<const glm::vec3>(&start, 1u));
+	CHECK(starts.counted(kSimId));
+	CHECK(!starts.contains(kSimId));
+	CHECK_FALSE(starts.counted(kSimId));
+	for (int frame = 0; frame < 3; ++frame)
+		frameWith(std::span<const glm::vec3>(&start, 1u));
+	CHECK(starts.targets().empty());
+
+	CHECK(discRemoves == 0u);
+	CHECK(lates == 0u);
+	CHECK(collisions == 0u);
+}
+
+TEST_CASE("OgbWorld.TheStartBudgetIsComputedFromTheStreamersSetup", "[ogb]")
+{
+	const ogbWorld::StreamerSetup shipped = shippedGuardSetup(64.0, 0.96f);
+	INFO("G " << shipped.guard.guardMetres << " m, vMax " << shipped.guard.vMax << " m/s");
+	CHECK(std::fabs(shipped.guard.guardMetres - 27.359f) < 0.001f);
+	CHECK(shipped.config.teleportTargetRadiusMetres == 64.f);
+	CHECK(ogbWorld::startBudgetTicks(shipped.guard, shipped.config) == 77u);
+
+	const ogbWorld::StreamerSetup testKit = shippedGuardSetup(32.0, 0.96f);
+	CHECK(testKit.config.teleportTargetRadiusMetres == 32.f);
+	CHECK(ogbWorld::startBudgetTicks(testKit.guard, testKit.config) == 9u);
+
+	const float withoutBody = shippedGuardSetup(64.0, 0.f).guard.guardMetres;
+	const ogbWorld::StreamerSetup wide = shippedGuardSetup(64.0, 63.f - withoutBody);
+	CHECK(std::fabs(wide.guard.guardMetres - 63.f) < 0.001f);
+	CHECK(wide.config.teleportTargetRadiusMetres == 64.f);
+	CHECK(ogbWorld::startBudgetTicks(wide.guard, wide.config) == 2u);
+}
+
+TEST_CASE("OgbWorld.ARegisteredBrawlerIsForgottenOnlyOnceTheSnapshotDropsIt", "[ogb]")
+{
+	constexpr uint32_t kId = 5u;
+	constexpr uint32_t kOther = 6u;
+	const auto none = [](uint32_t) { return false; };
+	const auto only = [](uint32_t id) { return [id](uint32_t simId) { return simId == id; }; };
+	const auto startedAt = [](const ogbWorld::Appearance& appearance, uint32_t tick)
+	{ return appearance.first && appearance.startTick == std::optional<uint32_t>{ tick }; };
+	ogbWorld::ClientStarts starts;
+
+	const ogbWorld::StartWait first = starts.noteWaiting(kId, ogbWorld::StartWait{ 10u, 1.0 });
+	CHECK(starts.noteWaiting(kId, ogbWorld::StartWait{ 11u, 2.0 }).frames == first.frames);
+	CHECK(starts.noteUnder(kId, gridBatchKey(3, 4)));
+	CHECK_FALSE(starts.noteUnder(kId, gridBatchKey(3, 4)));
+	starts.approve(kId, 88u);
+	CHECK_FALSE(starts.waiting(kId));
+	(void)starts.noteWaiting(kOther, ogbWorld::StartWait{ 12u, 3.0 });
+
+	SECTION("the roster leave a frame before the snapshot's absence")
+	{
+		starts.keepListed(only(kId));
+		CHECK(startedAt(starts.appeared(kId), 88u));
+		starts.keepPresent(only(kId));
+		CHECK_FALSE(starts.waiting(kOther));
+
+		starts.keepListed(none);
+		CHECK(starts.noteUnder(kId, gridBatchKey(3, 4)));
+		CHECK_FALSE(starts.appeared(kId).first);
+		starts.keepPresent(only(kId));
+		CHECK(starts.seen(kId));
+		CHECK(starts.started(kId));
+
+		starts.keepListed(none);
+		starts.keepPresent(none);
+		CHECK_FALSE(starts.seen(kId));
+		CHECK_FALSE(starts.started(kId));
+
+		starts.approve(kId, 200u);
+		CHECK(startedAt(starts.appeared(kId), 200u));
+	}
+	SECTION("the roster leave and the snapshot's absence in one frame")
+	{
+		starts.keepListed(only(kId));
+		CHECK(startedAt(starts.appeared(kId), 88u));
+		starts.keepPresent(only(kId));
+
+		starts.keepListed(none);
+		starts.keepPresent(none);
+		CHECK_FALSE(starts.seen(kId));
+		CHECK_FALSE(starts.started(kId));
+	}
+	SECTION("an approved brawler not yet in the snapshot keeps its start through a frame without it")
+	{
+		starts.keepPresent(none);
+		CHECK(starts.started(kId));
+		CHECK(startedAt(starts.appeared(kId), 88u));
+	}
+	SECTION("a brawler the gate never started appears without a start")
+	{
+		const ogbWorld::Appearance unstarted = starts.appeared(kOther);
+		CHECK(unstarted.first);
+		CHECK_FALSE(unstarted.startTick.has_value());
+	}
 }
 
 namespace
@@ -776,4 +1354,42 @@ TEST_CASE("OgbWorld.TheAnchorRangeCountsEachOutwardCrossingOnce", "[ogb]")
 	CHECK(std::fabs(distance.front().distance - std::sqrt(60.0 * 60.0 + 80.0 * 80.0 + 1.0)) < 1e-9);
 	CHECK(range.beyond(glm::vec3(100.f, 0.f, 0.f)) == false);
 	CHECK(range.beyond(glm::vec3(0.f, 0.f, -100.01f)) == true);
+}
+
+TEST_CASE("OgbWorld.AWorldOfMoreThan4096SlotsIsRefused", "[ogb]")
+{
+	LogCapture log;
+	ogb_peer_config config = authorityConfig();
+	setSpawnPoints(config, { { 20.f, 3.f, 20.f } });
+	ogb_world_manifest manifest = terrainManifest(5u);
+	manifest.spacing = 0.25f;
+	manifest.margin_ticks = 5u;
+	manifest.grid_k = 7u;
+	CHECK(configWorldIdentityStatus(config, manifest) == OGB_OK);
+	CHECK(createWorldStatus(config, manifest) == OGB_OK);
+	const std::vector<std::string> worlds = log.matching("[Terrain.World]");
+	REQUIRE(worlds.size() == 1u);
+	CHECK(worlds.front().find(" K=7 slots=4082 ") != std::string::npos);
+	CHECK(worlds.front().ends_with(" reserved=4033"));
+	CHECK(log.count("[StaticStream.Guard]") == 1u);
+	CHECK(log.matching("[StaticStream.Guard]").front().find(" G=27.830 ") != std::string::npos);
+	CHECK(log.matching("[StaticStream.Guard]").front().find(" target=28.750 ") != std::string::npos);
+
+	manifest.grid_k = 8u;
+	CHECK(configWorldIdentityStatus(config, manifest) == OGB_INVALID_ARGUMENT);
+	CHECK(createWorldStatus(config, manifest) == OGB_INVALID_ARGUMENT);
+	CHECK(log.count("[Terrain.World]") == 1u);
+
+	ogb_world_manifest extreme = terrainManifest(1u);
+	extreme.spacing = 0.25f;
+	extreme.client_lead_ticks = 600u;
+	extreme.input_delay_ticks = 600u;
+	extreme.margin_ticks = 600u;
+	const auto t0 = std::chrono::steady_clock::now();
+	CHECK(configWorldIdentityStatus(config, extreme) == OGB_INVALID_ARGUMENT);
+	const auto t1 = std::chrono::steady_clock::now();
+	CHECK(createWorldStatus(config, extreme) == OGB_INVALID_ARGUMENT);
+	const auto t2 = std::chrono::steady_clock::now();
+	std::printf("[ogbWorldSlots] extreme manifest refused: ogb_peer_config_world_identity %.3f ms, ogb_peer_create_world %.3f ms\n",
+		std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
 }

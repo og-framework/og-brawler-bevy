@@ -2,7 +2,7 @@
 # The C ABI's guards
 
 Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
-`cpp/capi/BrawlerBevyTraits.h`. Each has a tag at its site. Ids are never reused.
+`cpp/capi/BrawlerBevyTraits.h`; the camera headers, `cpp/capi/OgbCamera.h` and `cpp/capi/OrbitCameraView.h`, have none; `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so has `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`). Each has a tag at its site. Ids are never reused.
 
 ## G-01 — one `SimulatableOwnerTraits<SimulatableBrawler>` per program
 
@@ -71,7 +71,8 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   the seat desk registers (og-sim-host's `seatGranted`) carry no input provider. Their input arrives from the clients over the wire. A post would
   land in a mailbox that nothing reads, and the caller would believe it drove a brawler.
 - **Seen failing:** with either call's role test removed in a scratch build, the validation case got `OGB_BAD_STATE` (scripted
-  input) or `OGB_NOT_IMPLEMENTED` (controls) on the authority instead of `OGB_WRONG_ROLE`.
+  input) or, before task 17b implemented the controls, `OGB_NOT_IMPLEMENTED` (controls) on the authority instead of
+  `OGB_WRONG_ROLE`. Since task 17b an unopened authority would get `OGB_BAD_STATE` for both.
 - **What breaks if it moves:** the test sits after the argument checks, so a bad argument is reported as such on both
   roles.
 
@@ -105,55 +106,12 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   (`renderSink().poses()`), as the authority's branch does; take each brawler's root position from the display snapshot's
   newest simulated state.
 - **Consequence:** rule R is about the simulation's bodies. A client's presenter shows each brawler a frame or more behind
-  its simulation, and shows a newly registered brawler's origin placeholder for one frame after the simulation has taken
-  the authority's state. Fed with that pose, the policy marks the chunk at the origin late (`[Terrain.Late]`), and the
+  its simulation, and before task 76d it showed a newly registered brawler's origin placeholder for one frame after the
+  simulation had taken the authority's state. Fed with that pose, the policy marks the chunk at the origin late (`[Terrain.Late]`), and the
   scenario's late check fails. Measured: one late chunk at the origin per terrain_walk run, before this branch
   (`OgbWorld-rationale.md` §5).
 - **What breaks if it moves:** an authority publishes no display snapshot, so its branch must keep the presenter's poses;
   the two branches are not interchangeable.
-
-## G-09 — a client counts a brawler only once the authority has agreed with its state; keep the latch
-
-- **Site:** `cpp/capi/OgbCapi.cpp`, `policyBodies`, the test that skips a brawler that is not yet latched and has no
-  agreement (`authorityAgreed`).
-- **Prohibition:** do not count a client's brawler in the terrain policy before `authorityAgreed` has a value for it, and
-  do not drop the `backedSince` memory that keeps it counted after.
-- **Consequence:** until a correction has fixed it, a client simulates a newly registered brawler from the origin (task
-  55's finding). Counted there, it makes the origin's chunks late (`[Terrain.Late]`), asks the host for them, and can take
-  slots a far spawn's chunks need (K = 8: chunk (8, 8) shares slot 0 with (0, 0)); on terrain higher than y = 0.06 it
-  falls through the ground until the fix. Measured: one `[Terrain.Late]` at the origin per terrain_walk run without the
-  test, and four per join at 100 and 144 Hz frames with a spawn at (400, 400) when an adopted or landed slot admits
-  (F2). An adoption is not enough either: H1 and H2 (`OgbWorld-rationale.md` §5) leave the live state the placeholder's
-  after one.
-- **What breaks if it moves:** the applied window holds only the last `kSessionDisplayWindowTicks` ticks. `backedSince`
-  keeps a brawler counted once it was seen agreed; with the window test alone, a brawler whose window held no agreeing
-  slot in some frame (its landings disagreeing, or none for 64 ticks) would leave the policy for that frame, and every chunk it alone held that no body had come within G
-  of for the evict delay would be removed in that frame (`staticStream::wanted`'s remove rule).
-
-## G-11 — admit on the authority's agreement only: not on an adoption, a landing or a lineage pattern
-
-- **Site:** `cpp/capi/OgbCapi.cpp`, `authorityAgreed`, the `AuthorityAgreedKeptPrediction` test.
-- **Prohibition:** do not admit a client's brawler on an `AuthorityAdopted` slot, on any landed correction
-  (`appliedCaptureRef` `Ref` or `Sentinel`), or on a lineage pattern (an adopted slot followed by replayed ones); and do
-  not read any other provenance value than `AuthorityAgreedKeptPrediction`.
-- **Consequence:**
-  - **F2, measured:** the far-spawn case `OgbWorld.Session.AClientCountsItsBrawlerAtAFarSpawnAtHighFrameRates` fails with
-    a landed-slot test (M-landed) or an any-authority-slot test (M-anyslot): four late chunks and the brawler counted at
-    the origin, 7.4 to 8.6 m below it, in four of four runs at 100 and 144 Hz, because a frame reads the window `PA…`
-    (adopted one tick back, the replay not yet run). It passes with this test, at the spawn with no late chunk.
-  - **H1:** an adopted newest slot is the authority's state while the live state is still the placeholder's (a frontier
-    landing in a Stall step).
-  - **H2:** consume-all clears a newer-anchored brawler's anchor while its correction never reaches its live state
-    (og-simulation's `docs/SimulationReconciliation-rationale.md` §11, "consume-all, as shipped"); its window reads
-    `…A R R…`, the pattern rework 1's rule (G-10, retired) admitted. Task 75 pins it.
-- **The interim reader, by ruling.** og-simulation fences the slot-provenance column: `SlotStateProvenance.h` FENCE 2
-  (`:53-71`, no production reader, machine-checked) and its note that a reader outside og-simulation sits outside that
-  check (`:90-91`). The lead's ruling of 2026-12-01 23:37 (Plan A) allows this one read of this one value, until **task
-  11b** moves it to task 75's production query and removes every provenance name from this repository. What bounds H3
-  meanwhile: og-simulation reaches og-brawler-bevy only through a pin move, and the pin move to task 75's source triggers
-  task 11b. The argument is in `OgbWorld-rationale.md` §5, "The interim source".
-- **What breaks if it moves:** the search must cover the whole applied window (64 ticks, more than the cache's 60 slots),
-  so the newest agreed tick in it is the cache's newest agreed landing, the value task 75's query returns.
 
 ## G-12 — a world coordinate enters the sim frame only through `WorldAnchor::toSim`, in double
 
@@ -178,13 +136,168 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   back gets another position.
 - **What catches it:** `OgbWorld.Session.AtAnAnchorAClientDropsOntoTheTerrainAndPosesComeOutInWorldMetres`.
 
+## G-14 — `ogb_peer_camera` steps a local player's camera once per peer frame
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_camera`, the test of `cameraFrame` against the peer's frame count.
+- **Prohibition:** do not remove the per-frame cache, and do not step a rig from anywhere but this one call. A second
+  call for the same local player in the same peer frame returns the first call's view, at the first call's aspect.
+- **Consequence:** `dAttackCameraBehaviour::integrate` advances its state by the delta it is given (the peer's last frame
+  period, `OgbCamera-rationale.md` §5). Without the cache, a host that asks twice in one frame (two systems, or two
+  viewports) steps the camera twice by one frame's delta: its return to the target pitch, its frame-up return and its
+  slope-yaw ease run at twice their rates, and its sweep runs twice.
+- **Not seen failing:** with no look input yet (task 17), the rig sits at its seeded rotation in the tests' walks, so a
+  second step changes nothing a test can see. Task 17's look input makes a double step visible.
+- **What breaks if it moves:** `ogb_peer_set_camera_settings` clears the cache (`cameraFrame`) and resets the rigs, so new
+  settings take effect at the next call, in the same frame too.
+
+## G-15 — the brawler model is built once and lives until the process ends
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `sharedBrawlerModel`, the function-local `static`.
+- **Prohibition:** do not build the model per call, per peer, or in anything that can be freed or rebuilt (a peer
+  member, a cache that is cleared). `ogb_humanoid_model` hands out pointers into it.
+- **Consequence:** og-brawler's `humanoid_model` gives those pointers to Rust as `&'static` slices
+  (`OgbCrates-guards.md` G-02), and bevy_og_brawler copies them into its body mesh once. A model rebuilt per call
+  leaves every earlier slice dangling; one owned by a peer dangles when the peer is destroyed, while the mesh data a
+  host still holds was read from it.
+- **What catches it:** a per-call rebuild: two calls must return the same pointers, in
+  `the_humanoid_model_is_one_static_triangle_mesh` (`crates/og-brawler/tests/api.rs`) and in the reserved-name case of
+  `OgbCapiValidationTest.cpp`.
+- **What breaks if it moves:** the model takes no peer: it is og-brawler's `buildBrawlerModel` of the default
+  visualization data and the static movement data's capsule half height and ride height, the same for every peer.
+
+## G-16 — a client adopts a brawler only on applied ground; no timeout
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `gateClientStart`, the test that returns false while `ground.applied` is false.
+- **Prohibition:** do not let the start gate return true before `Streamer::groundApplied` says every batch of the start's
+  target disc, other than a batch refused for a slot collision, is added and applied (its add index at or below
+  `StreamedChanges::appliedPosts()`), and do not add a timeout, a frame count or a fallback that adopts anyway. Applied
+  means processed by the step; a refused add counts too, so this assumes the step refuses none, rule R's invariant
+  (`OgbWorld-rationale.md` §13).
+- **Consequence:** the start is unsound without its ground (`OgbWorld-rationale.md` §13). A brawler started where its
+  client's world has no terrain falls through it from its first step. A client counts every brawler from its
+  registration (`OgbWorld-rationale.md` §5), so the batches still missing under it are first wanted within G of a
+  counted body: the policy plans them late (`[Terrain.Late]`) and holds them out while the body stays within G, as rule
+  R requires, so the ground never arrives under a brawler that is already falling. Under the
+  admission rule before task 11b, such a brawler was never counted and its ground never wanted: the liveness gap of
+  `OgbWorld-rationale.md` §11. A batch that is posted but not yet applied is no ground either: a post can wait in `StreamedChanges` while 48 changes are outstanding
+  (`OgbWorld-rationale.md` §7), and the step thread applies it only at a later step.
+- **Seen failing:** the unit case `OgbWorld.TheStartGroundIsTheTargetDiscAndCountsOnlyAppliedAdds`, with the applied index
+  ignored (true while the index is above the applied count) and with a centre-distance set (true with a corner batch
+  missing); `OgbWorld.AStartDiscBatchRefusedForASlotCollisionIsListedAndSkipped` with the collided batch not skipped
+  (false once every other batch is applied). End to end, `OgbWorld.Session.AClientsGateWaitsForTheGroundOfABrawlerThatWalkedOffItsSpawn`
+  with the gate's applied count taken as all (`[Terrain.Start]`'s `applied` above its `posted`) and with the start not
+  made a stream target (no `[Terrain.Start]` for the walked brawler in 20 s). og-sim-host logs `[Warning][SimHost.ClientStart] … waits to start` every 2 s while a gate keeps refusing; that
+  line, not a timeout, is how a broken provider shows.
+- **What breaks if it moves:** the gate runs inside og-sim-host's `adoptRoster`, before the entity is added. Moved after
+  the add, the entity's bodies are created and the start approved without the check.
+
+## G-17 — a start target is erased only after a plan has seen its counted body
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `countBody`, the call of `StartTargets::counted` on a client.
+- **Prohibition:** do not erase a brawler's start target before the brawler is counted: not at the gate's approval, not at
+  registration, and not before `countBody` has pushed the body into this frame's bodies.
+- **Consequence:** between the approval and the first count, the target is the only thing that holds the start's disc:
+  no counted body is near it. Erased early, every batch of the disc that no body has come within G of for the evict
+  delay (22 ticks) is removed, and the first counted frame finds the ground under the brawler late.
+- **Seen failing:** `OgbWorld.AStartTargetHoldsItsDiscUntilTheBrawlerIsCounted` with `StartTargets::approve` erasing the
+  target: 8 of the disc's batches removed and one late onset under the start; the same case with `counted` reporting a
+  release but keeping the target. With the call deleted from `countBody`, both client session cases fail: no
+  `[Terrain.StartReleased]` for a started, counted brawler (each must have exactly one, after its first counted
+  `[Terrain.Body]`).
+- **What breaks if it moves:** the erase takes effect at the next `setStartTargets`, in the next frame's
+  `serviceClientFrame`. This frame's plan already holds the target, so one plan sees both the body and the target. An
+  erase moved into `serviceClientFrame` (before `serviceWorld`) would drop the target from the plan that first counts the
+  body.
+
+## G-18 — a client adds no entity outside `adoptRoster`
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_start_session`, where a client's direct add of its own brawler was, after the
+  first drain of the streamed changes.
+- **Prohibition:** do not add the client's own brawler (or any client entity) with `addEntity` at the start or anywhere
+  else outside og-sim-host's gated `adoptRoster`.
+- **Consequence:** with the client start on (every client peer calls `startClientsAtAuthority()` at creation), og-sim-host's
+  `StdPort::bodiesCreated` `OG_CHECK`s that each client entity's start was approved, and aborts the client (exit 3). The
+  own brawler is a listed roster entry before the start (`ownSimIdOf` reads it there, G-07), so `adoptRoster` adopts it
+  as a local entity with its mailbox, like any local entry.
+- **Seen failing:** the direct add restored in a scratch build: the session case aborts at that `OG_CHECK`
+  (`OgbCapi-rationale.md` §6).
+- **What breaks if it moves:** nothing reads the own entity between the start and its first adoption.
+  `ogb_peer_set_scripted_input` posts to the mailbox by sim id, so an input posted before the adoption is kept;
+  `ogb_peer_brawlers` lists registered ids only; the camera finds no applied pose and resets.
+
+## G-19 — a local brawler's provider reads its controls once they drive it, else its mailbox
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `localProviderOf`, the provider `adoptRoster` registers for each local brawler.
+- **Prohibition:** do not capture the peer, the controls map or a raw `LocalControls*` in the provider; it holds a
+  `shared_ptr` and the mailbox provider by value. Do not read the mailbox for a brawler its controls drive, or the
+  controls for one they do not.
+- **Consequence:** the provider runs on the step thread, and the frame thread erases a brawler's controls when the roster
+  drops it (`sweepControls`). A raw pointer would dangle for the steps already queued. Reading the mailbox for a driven
+  brawler would step it on stale scripted input, and reading the controls of an undriven one would step zero input,
+  since `buildPlayerInput` returns zero before any publish.
+- **Seen failing:** with the provider returning the mailbox always, `OgbControls.HeldMoveKeysWalkTheOwnBrawlerThroughTheStep`
+  fails: the brawler moves (0, 0) m.
+- **What breaks if it moves:** `adoptRoster` asks for the provider once, at the adoption. A brawler driven later still
+  reads its controls, because the provider tests `driven()` at each step.
+
+## G-20 — a client stages and publishes its controls before its steps, on the frame thread
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_frame`, the `stageControls` call before `host->frame`.
+- **Prohibition:** do not move the stage and publish after `host->frame`, onto another thread, or into a call the host
+  may skip.
+- **Consequence:** `host->frame` runs this frame's steps: a client's tick driver steps `Inline` or `FrameBounded`,
+  inside `startFrame` and `endFrame` (`FreeRunning` is the authority's). A sample published after it reaches the next
+  frame's steps, one frame later than Unreal, which publishes at its session's `sampleInput` before the steps. `publishSample`
+  `OG_CHECK`s one producer thread, so a publish from a second thread aborts the client.
+- **Seen failing:** with the stage moved after `host->frame`, `OgbControls.ThisFramesControlsReachThisFramesSteps`
+  fails: the forward frame's step stepped `moveDirectionWorld` (0, 0, 0). The golden and the walk case pass that mutant
+  (the golden stages through the seam; the walk only starts a frame later).
+- **What breaks if it moves:** og-sim-host's `StdPort::sampleInput` is empty and lives in `extern/`. If it ever calls a
+  host hook, the publish belongs there.
+
+## G-21 — a brawler's visualization states are made once, while it is listed
+
+<!-- lint-external-ref: initializeWithManager -- a member of og-brawler-unreal's UOGBrawlerSimulatableComponent, outside this tree -->
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `vizStatesFor`, before `registerTargetVolume`.
+- **Prohibition:** do not register a brawler's target-visualization volume again while its states exist: no rebuild of
+  the states each frame, no clear of `vizStates` outside the roster sweep in `visualizeBrawlers`.
+- **Consequence:** `SessionRuntime::registerVizVolume` has no unregister, so each registration is a query volume the
+  viz world keeps for the session; rebuilt states also lose what the target, aim and block-prediction visualizations
+  carry from frame to frame. Unreal registers the volume once, in `initializeWithManager`.
+- **Seen failing:** with `vizStates` cleared each frame,
+  `OgbPresent.AStartedClientDrawsItsBrawlersAttackGuardAndProjectileIntoStableBuffers` counts a volume per frame.
+
 ## §R — Retired ids
 
 ⛔ **An id is never reused.** A retired id may be named in prose; it may never again appear as a `⛔G-nn` tag.
 
 ### G-10 — RETIRED (task 11, rework 2): an adopted authority state counted once the tick after it was replayed
 
-Rework 1's lineage rule, at the site `authorityAgreed` now holds: admit on `AuthorityAgreedKeptPrediction`, or on `AuthorityAdopted` that is
+Rework 1's lineage rule, at the site of the agreement search G-11 guarded until task 11b: admit on `AuthorityAgreedKeptPrediction`, or on `AuthorityAdopted` that is
 the newest tick or is followed by `Replayed`. It infers the live state's lineage from slot provenance, which H1 and H2
-break (`OgbWorld-rationale.md` §5), and it read two values of a fenced column. Replaced by agreement (G-09, G-11). Run as
-a mutant in rework 2, it passes both far-spawn cases, as expected: H2 needs two landings in one receive.
+break (`OgbWorld-rationale.md` §5), and it read two values of a fenced column. Replaced by agreement (G-09, G-11, both
+retired below). Run as a mutant in rework 2, it passes both far-spawn cases, as expected: H2 needs two landings in one receive.
+
+### G-09 — RETIRED (task 11b): a client counts a brawler only once the authority has agreed with its state; keep the latch
+
+The skip in `policyBodies`' client branch: a brawler not yet counted, with no agreeing slot in its applied window
+(the agreement search, G-11), was left out of the terrain policy, and `backedSince` kept it counted once seen agreed. It kept a
+client's origin placeholder (task 55's finding) out of the policy. Measured without it, before task 76d: one
+`[Terrain.Late]` at the origin per terrain_walk run, and four per join at 100 and 144 Hz frames with a spawn at (400, 400)
+when an adopted or landed slot admitted (F2). Task 76d removed the placeholder at its source: a client starts every
+brawler at the authority's position, on applied ground (G-16). Task 11b removed the rule, so a client counts every
+registered brawler from its registration (`OgbWorld-rationale.md` §5, the soundness argument in §13). `backedSince`
+stays as the set of bodies counted in the previous frame, so `[Terrain.Body]` logs a body when it enters the policy,
+not every frame.
+
+### G-11 — RETIRED (task 11b): admit on the authority's agreement only: not on an adoption, a landing or a lineage pattern
+
+The `AuthorityAgreedKeptPrediction` test in the agreement search, a function of `OgbCapi.cpp` that task 11b removed. It forbade admitting on an `AuthorityAdopted` slot, on a
+landed correction (`appliedCaptureRef` `Ref` or `Sentinel`) or on a lineage pattern, and reading any other provenance
+value. Measured (F2): with a landed-slot test (M-landed) or an any-authority-slot test (M-anyslot), the far-spawn case
+counted the brawler at the origin, 7.4 to 8.6 m below it, with four late chunks, in four of four runs at 100 and 144 Hz.
+It was the one reader of og-simulation's fenced slot-provenance column (`SlotStateProvenance.h` FENCE 2) outside
+og-simulation, allowed by the lead's ruling of 2026-12-01 23:37 (Plan A) until task 11b. Task 11b removed it with the
+admission rule, and with it every provenance name in this repository; task 75's query, planned to replace the read,
+was superseded.

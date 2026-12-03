@@ -7,6 +7,7 @@ files in `cpp/capi/tests/`. The prohibitions are in `OgbCapi-guards.md`.
 <!-- lint-external-ref: stdint.h -- the C standard library header, not a file of this tree -->
 <!-- lint-external-ref: spawn_07 -- a placement name made at run time by the "spawn_%02u" snprintf in cpp/capi/OgbCapi.cpp, so no code spells it -->
 <!-- lint-external-ref: ogb_capi_tests -- a CMake target, the add_executable in cpp/CMakeLists.txt; the lint does not index CMake files -->
+<!-- lint-external-ref: updateGameThreadCache -- a method of og-brawler-unreal's Source/OGBrawlerUnreal/OGBrawlerInputCollectionComponent.cpp, outside this tree -->
 
 ## 1. What version 0 is
 
@@ -75,7 +76,7 @@ offered (`OgbWorld-rationale.md` §4).
 | `ogb_peer_config_identity(config, out[32])` | the world identity `ogb_peer_create` would give og-net (§5) | the config checks below; `OGB_INVALID_ARGUMENT` for a null output |
 | `ogb_peer_create(config, &peer)` | validates the config, builds the peer; the calling thread becomes its frame thread; `*peer` is null on any refusal | `OGB_INVALID_ARGUMENT`, `OGB_BAD_SIZE`, `OGB_BAD_VERSION` (§5) |
 | `ogb_peer_open(peer)` | binds the socket; a client connects | `OGB_BAD_STATE` unless just created; `OGB_OPEN_FAILED` (the peer stays created) |
-| `ogb_peer_start_session(peer)` | starts the session; a client also queues its own brawler | `OGB_BAD_STATE` before open; `OGB_ALREADY_STARTED`; `OGB_NOT_READY` (client) |
+| `ogb_peer_start_session(peer)` | starts the session; a client adds no brawler here: `adoptRoster` adopts its own like every other (§6) | `OGB_BAD_STATE` before open; `OGB_ALREADY_STARTED`; `OGB_NOT_READY` (client) |
 | `ogb_peer_frame(peer, dt)` | one frame (§6) | `OGB_INVALID_ARGUMENT` (dt negative or not finite); `OGB_BAD_STATE` unless opened or started |
 | `ogb_peer_stop(peer)` | closes the link and stops the session | `OGB_BAD_STATE` unless opened or started |
 | `ogb_peer_destroy(peer)` | stops the peer if it runs, then frees it | `OGB_INVALID_ARGUMENT`, `OGB_WRONG_THREAD` (the peer is then not freed) |
@@ -85,7 +86,8 @@ offered (`OgbWorld-rationale.md` §4).
 | `ogb_peer_poses(peer, out, element_size, capacity, &count)` | the presenter's poses `{sim_id, flags, local f32[3], rotation f32[4] (x, y, z, w), world f64[3]}`; `OGB_POSE_APPLIED` once the presenter wrote it, `OGB_POSE_HAS_ROTATION` when it carries one (identity otherwise); `world = anchor + local` | as `ogb_peer_brawlers`; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose)` |
 | `ogb_peer_anchor(peer, out[3])` | the anchor in f64 metres: the manifest's, 0 for a floor peer (design §14.1; `OgbWorld-rationale.md` §12) | `OGB_INVALID_ARGUMENT` |
 | `ogb_peer_set_scripted_input(peer, local_index, input)` | the synced input fields of local player `local_index`'s brawler, posted to its mailbox for the next steps: index 0 is the client's own brawler; an index of 1 to 3 posts to its brawler while it is `OGB_LOCAL_PLAYER_LIVE`, and is otherwise dropped, counted in `local_inputs_dropped` and answered `OGB_OK` | `OGB_INVALID_ARGUMENT` (index 4 or more, a float not finite, an attack byte above 1, `reserved0` not 0), prefix checks, `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` (index 0 before the own sim id is known) |
-| `ogb_peer_set_controls(peer, local_index, controls)` | reserved for task 17 (the raw controls) | the same checks as scripted input to the role test; then `OGB_NOT_IMPLEMENTED` |
+| `ogb_peer_set_controls(peer, local_index, controls)` | local player `local_index`'s devices this frame, fed to og-brawler's `BrawlerInputCollection` as Unreal's input component feeds it (§13): index 0 is the client's own brawler; an index of 1 to 3 drives its brawler while it is `OGB_LOCAL_PLAYER_LIVE`, and is otherwise dropped, counted in `local_inputs_dropped` and answered `OGB_OK` | `OGB_INVALID_ARGUMENT` (index 4 or more, an unknown flag, a scheme above 4, a float not finite), prefix checks (the 8-byte prefix is `OGB_NOT_IMPLEMENTED`), `OGB_WRONG_ROLE` on the authority, `OGB_BAD_STATE` unless opened or started, `OGB_NOT_READY` (index 0 before the own sim id is known) |
+| `ogb_peer_present`, `ogb_humanoid_model`, `ogb_palette` and the three camera functions | §12 | §12 |
 | the six local-player functions | §11 | §11 |
 | the world functions (`ogb_peer_create_world`, `ogb_peer_world_wanted`, `ogb_peer_world_offer`, `ogb_peer_world_released`, and the process-wide `ogb_world_manifest_init`, `ogb_world_identity`, `ogb_peer_config_world_identity`, `ogb_world_chunk_hash`) | `OgbWorld-rationale.md` §2 | `OgbWorld-rationale.md` §2 |
 
@@ -147,12 +149,15 @@ writes the session's static data itself (G-06).
 **The world identity** is og-net's 32-byte `buildIdentity` (design D12). og-net's server refuses a client whose identity
 differs at the handshake (`RejectReason::BuildMismatch`); the client logs `[OGNet.Conn] down id=0 reason=Rejected
 reject=BuildMismatch` and reports `OGB_LINK_DISCONNECTED` with `OGB_DISCONNECT_REJECTED`. The bytes, little-endian:
-1. the magic `OGBI` and the layout version 1 (two `u32`);
+1. the magic `OGBI` and the layout version 2 (two `u32`; task 77b raised it from 1, so a pre-77b peer is refused);
 2. the 32 seed bytes;
 3. the backend token's length (`u32`) and its characters;
 4. the floor's six floats (bit patterns);
 5. the spawn-point count (`u32`) and the used points' floats;
-6. the kill-plane flag (`u8`) and its height (0 when the flag is 0).
+6. the kill-plane flag (`u8`) and its height (0 when the flag is 0);
+7. with a world manifest only (`ogb_peer_config_world_identity`, `ogb_peer_create_world`): the magic `OGBW`, the
+   world's 32 bytes, then the reserved set, its count R (`u32`) and each reserved key's value (`u64`), ascending
+   (`OgbWorld-rationale.md` §3, §5).
 
 The 32 bytes are four FNV-1a 64 lanes, each written little-endian: lane *k* hashes the byte *k* followed by those bytes,
 the widening rule og-terrain's `WorldManifest` identity uses. The ports, the addresses and the role are not in it, so an authority and its clients agree. Rows of
@@ -192,8 +197,16 @@ og-brawler-unreal's engine config ships in its `[OGNetcode]` section, as og-sim-
   players' `onConnected` and `onDisconnected`), the server's refusals, and the roster's local entries (§11). Before the
   start the frame only learns the own sim id: the roster's local entry of index 0 (G-07). After it, `adoptRoster` registers
   every roster entry not yet known once the runtime's bind step for it is `Ready`: a remote one with no input provider, a
-  local one with its local index and its input mailbox. The own brawler was registered at the start, local, with its
-  input mailbox. A roster removal unregisters through og-sim-host's core.
+  local one with its local index and its input mailbox. Every client brawler, the own one included, is adopted this way
+  (task 76d, G-18): the own brawler is the roster's local entry of index 0, so it is adopted as a local entity with its
+  input mailbox, as the start used to add it. Each client peer turns og-sim-host's client start on at creation
+  (`startClientsAtAuthority()`), so `adoptRoster` adopts an entry only once og-sim-net holds an authority state for it and
+  the C side's start gate accepts that state (`OgbWorld-rationale.md` §13); the brawler then starts at the authority's
+  position. A peer without a world has no ground to wait for, so its gate accepts the first held state. **Seen failing:**
+  with the direct add restored in a scratch build, `OgbWorld.Session.AClientStartsItsOwnBrawlerAtTheAuthoritysPositionOnLoadedGround`
+  aborts at og-sim-host's start check in `StdPort::bodiesCreated`; with `startClientsAtAuthority()` removed, it aborts at
+  the C side's check that a registered brawler was started by the gate. A roster removal unregisters through og-sim-host's
+  core.
 - **The roster's two readers.** Before the start the client reads its roster mirror (`client()->roster()`) on the frame
   thread, as task 4 did; og-sim-net's locked bindings are filled only once a session is attached. After the start it reads
   the locked bindings through `StdSessionHost::forEachRosterEntry` (`forEachListedEntry`).
@@ -217,11 +230,13 @@ design (D4).
 
 ## 8. Reserved names
 
-Declared now so later phases extend version 0 rather than break it. Each checks in §3's order (handle, thread, pointers,
-prefix or element size, values, role), then returns `OGB_NOT_IMPLEMENTED`:
-- with the `struct_size` + `abi_version` prefix (design §14): `ogb_peer_present(peer, ogb_present*)`,
-  `ogb_humanoid_model(ogb_humanoid_model_data*)`, `ogb_palette(ogb_palette_data*)`, and `ogb_peer_set_controls`'
-  `ogb_controls`.
+Declared so later phases extend version 0 rather than break it. Task 4 reserved `ogb_peer_set_controls`' `ogb_controls`
+with the `struct_size` + `abi_version` prefix (design §14); task 17b appended its fields and implemented it (§13), and
+its 8-byte prefix size still returns `OGB_NOT_IMPLEMENTED`.
+
+Task 4 also reserved `ogb_peer_present(peer, ogb_present*)`, `ogb_humanoid_model(ogb_humanoid_model_data*)` and
+`ogb_palette(ogb_palette_data*)`; task 16 appended their fields and implemented them (§12), and their 8-byte prefix size
+still returns `OGB_NOT_IMPLEMENTED`.
 
 Task 4 also reserved the six local-player functions; task 54 implemented them (§11). It reserved
 `ogb_peer_world_wanted(peer, ogb_world_wanted*)` and `ogb_peer_world_offer(peer, const ogb_world_offer*)` too; task 11
@@ -246,7 +261,10 @@ og-net's `buildIdentity`, and the disconnect-reason mapping against og-net's `Di
 (the log context, then the backend, then the host) is a `static_assert`, because the host's threads log into the context and
 its endpoint calls the backend until it is destroyed. A second one keeps the peer's `StreamedChanges` before the host,
 whose world host drains it (`OgbWorld-rationale.md` §7). The header asserts a 64-bit target, and `OgbCapi.cpp` pins the
-counters' terrain fields at byte 80 and the reserved world structs' first appended field at byte 8.
+counters' terrain fields at byte 80 and the reserved world structs' first appended field at byte 8. Task 16's asserts tie
+the palette's counts to `vizPalette`'s, the pose-frame flags to `brawlerPresentation`'s and the fov axes to
+`dAttackCameraBehaviour::FovAxis`, and pin the first appended field of `ogb_present`, `ogb_humanoid_model_data` and
+`ogb_palette_data` at byte 8.
 
 **Exceptions:** the library compiles with `/GR- /EHs-c- /wd4577` and `_HAS_EXCEPTIONS=0`, the combination the og
 repositories' header-check targets use. So no C++ exception can cross the C boundary (design D2). Without
@@ -278,7 +296,9 @@ Task 11 added `OgbWorldTest.cpp`, `OgbWorldSessionTest.cpp` and `OgbWorldSeamTes
 changed three cases here: the reserved-name case calls the world list functions with their full and their 8-byte prefix
 sizes, the wrong-thread case makes 21 calls (with `ogb_peer_world_released`), and the every-status case also produces
 `OGB_HASH_MISMATCH` and `OGB_NOT_WANTED` with a world peer of its own. A case takes the counters' 80-byte size, and
-task 13's `CountersTakeTheTerrainGateSizeAndFillOnlyItsFields` the 104-byte one.
+task 13's `CountersTakeTheTerrainGateSizeAndFillOnlyItsFields` the 104-byte one. Task 16 changed the reserved-name case (the
+present, the model and the palette are served at their full size and refused at 8 bytes; the camera functions' refusals),
+the wrong-thread case (23 calls) and the every-status case, and added `OgbCameraTest.cpp` (`OgbCamera-rationale.md` §6).
 
 The Rust tests in `og-brawler-sys` check the version and the token through the Rust link (`OgbCrates-rationale.md` §3), and
 the safe crate `og-brawler`'s tests drive this ABI from Rust (`OgbCrates-rationale.md` §8).
@@ -384,3 +404,56 @@ game config carries the same two numbers (§5), so the desk and `BrawlerSeatPoli
 
 The timing assumptions the cases first made and had to drop: a refusal can arrive within one frame of its request, so a
 case records the state right after each call as well; and a server's first frame can already see the primary seated.
+
+## 12. Presentation and the camera (task 16)
+
+Task 16 appended the fields of three reserved structs (§8) and added three camera functions, so a host can draw the
+brawlers with og-brawler's own body mesh and colours and place Unreal's solo camera. Each extends version 0 rather than
+breaking it: the reserved structs' 8-byte prefix size still returns `OGB_NOT_IMPLEMENTED`, and the bindings script's
+check reports the bindings equal to the header (`OgbCrates-rationale.md` §2).
+
+| Function | Contract | Refuses with |
+|---|---|---|
+| `ogb_peer_present(peer, ogb_present*)` | once started, one `ogb_pose_frame` per applied pose: og-brawler's `brawlerPresentation::poseFrameOf` of the presenter's root, so the frame Unreal's character draws. `poses` points into an array the peer owns until its next `ogb_peer_present`; `pose_count` is its length (0 before the start, on either role). With the full 168-byte struct (task 19) also the visualization draw list's views, valid until the next `ogb_peer_frame` (§14); the 24-byte struct gets the poses only | the reserved-list prefix (§1), at 24 or 168 bytes; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose_frame)` |
+| `ogb_humanoid_model(ogb_humanoid_model_data*)` | process-wide: og-brawler's brawler body mesh, `buildBrawlerModel` of the default visualization data and the static movement data's capsule half height and ride height. Positions, normals, uvs, tangents (f32 ×3, ×3, ×2, ×4 per vertex), u32 triangle indices, and the model origin's offset from the root. Built once; the pointers stay valid until the process ends (G-15) | the reserved-list prefix; `OGB_INVALID_ARGUMENT` (null, `reserved0` not 0) |
+| `ogb_palette(ogb_palette_data*)` | process-wide: og-brawler's `vizPalette`: the ten brawler tints (linear RGBA f32) and the fifteen visualization colours (sRGB RGBA bytes) | as the model |
+| `ogb_camera_settings_init(settings*)` | fills `ogbCamera::Settings`' defaults: Unreal's iso rotation and `OrbitCameraSettings`' defaults, a 0.12 m probe, the collision test on (`OgbCamera-rationale.md` §1, §4) | `OGB_INVALID_ARGUMENT` (null) |
+| `ogb_peer_set_camera_settings(peer, settings*)` | replaces the client's camera settings, reseeds every local player's camera and clears G-14's cache | the prefix; `OGB_INVALID_ARGUMENT` (a value not finite, a flag above 1, an fov axis above `OGB_FOV_AXIS_SHORTER`, a probe or a boom length not above 0, an fov outside (0°, 180°), a stick deadzone outside [0, 1)); `OGB_WRONG_ROLE` on the authority |
+| `ogb_peer_camera(peer, local_index, aspect, ogb_camera_view*)` | local player `local_index`'s solo camera at viewport `aspect`, stepped once per peer frame (G-14): `mode` is `OGB_CAMERA_SOLO` with the eye, its rotation (x, y, z, w), the vertical fov in radians, the horizontal fov in degrees, the boom, the pivot, the unswept eye and `OGB_CAMERA_COLLIDED`; `OGB_CAMERA_NONE` while the player has no applied pose (the camera then reseeds when it has one) | the prefix; `OGB_INVALID_ARGUMENT` (index 4 or more, an aspect not finite or not above 0); `OGB_WRONG_ROLE` on the authority; `OGB_BAD_STATE` unless opened or started |
+
+- **The pose frame:** the sim id, the tint index, `OGB_POSE_FRAME_LOCAL`, `OGB_POSE_FRAME_SUPPORTED` and
+  `OGB_POSE_FRAME_FROZEN`, the machine state and the active attack sequence, the root (the presented position), the
+  facing quaternion and the guard's up. A local brawler's facing follows its last scripted aim direction
+  (`ogb_peer_set_scripted_input`'s `aim_direction`); with none posted yet, `poseFrameOf` takes no local input, as for a
+  remote brawler. A brawler driven by controls (§13) takes their live sample as its local input instead.
+- **The camera** is `ogbCamera::Rig` (`OgbCamera-rationale.md`), one per local player, run on the frame thread inside
+  `ogb_peer_camera`. Its pivot is the pose frame's root, its ground is the pose frame's guard up and SUPPORTED flag, and
+  its delta is the period `ogb_peer_frame` was last given. Look, aim stick and block-look come from the local player's
+  controls (§13), and are zero for a player no host drives by controls.
+- **The sweep** uses the client's viz query, `editVizQuery()` of og-sim-host's runtime, which OG_CHECKs that it is not the
+  free-running authority, so the authority refuses the camera by role first. The probe sphere is registered on the first
+  swept call as a `worldOnly` volume and registered again when the probe radius changes; og-simulation-jolt's
+  `JoltSpatialQueryAdapter` has no unregister, so a changed radius leaves the old volume registered and unused.
+- **Only the solo camera:** `local_index` takes 0 to 3, so each local player has its own rig, but the shared camera that
+  frames several players is task 57's.
+
+## 13. The controls (task 17b)
+
+`ogb_peer_set_controls` takes one local player's devices each frame (`ogb_controls`, 80 bytes: flags, a scheme, the move
+keys, both sticks, the mouse motion, the cursor and the ray through it). The C++ side calls exactly the code Unreal
+calls: og-brawler's `BrawlerInputCollection`, one per local brawler from its roster Add to its Remove, fed by the
+handlers, staged in `updateGameThreadCache`'s order, published before the steps and read by `buildPlayerInput` on the
+step thread. The fields, their signs, the per-frame path and the tests are in `OgbControls-rationale.md`; the provider
+and the frame order are G-19 and G-20.
+
+- **Before the start** a client may post controls once it knows its own sim id; they reach the collection but nothing
+  is staged or published until the session starts.
+- **Scripted input** keeps working for a brawler no host drives by controls. Once a brawler is driven, its provider reads
+  the controls only (G-19).
+
+## 14. The visualization draw list (task 19)
+
+A started client runs og-brawler's `visualizeBrawler` for every listed brawler at the end of `ogb_peer_frame`, into one
+`vizDrawList::BasicVizDrawList`, and `ogb_peer_present` returns that list as flat views appended to `ogb_present` (24 to
+168 bytes; the 24-byte struct is still accepted and its tail untouched). The ABI, the frame path, `BasicPeerViz`, the
+allocation rule and the tests are in `OgbPresent-rationale.md`; the guards are `OgbPresent-guards.md` and G-21.

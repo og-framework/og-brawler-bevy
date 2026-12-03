@@ -4,7 +4,8 @@
 For `tools/scenario/` (og-brawler-bevy task 6; the `coop` scenario, task 55): `scenario.py` (the timeline and the
 scripts), `run.py` (runs one scenario as processes), `check.py` (checks a run's logs) and `test_check.py` (its
 self-test); for `coop`, `coop.py`, `coop_check.py` and `test_coop_check.py` (§7); for `terrain_walk`, `terrain_walk.py`,
-`terrain_check.py` and `test_terrain_check.py` (§8). It is og-sim-session's
+`terrain_check.py` and `test_terrain_check.py` (§8); for `duel`, `duel.py`, `duel_check.py` and `test_duel_check.py`
+(§9, task 20). It is og-sim-session's
 headless scenario (`extern/og-sim-session/og-sim-session/tests/HeadlessScenario.h`, rationale
 `HeadlessScenario-rationale.md` there) with the brawler instead of the test game, and one process per peer over UDP on
 127.0.0.1 instead of one thread per peer. Python 3 standard library only; the scripts write no bytecode.
@@ -28,8 +29,18 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 <!-- lint-external-ref: t55_maxlocal1 -- a run's tag: run.py's output folder runs/t55_maxlocal1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: terrain_walk -- the scenario name run.py and check.py take, and the module tools/scenario/terrain_walk.py; the lint does not index .py files -->
 <!-- lint-external-ref: client_anchor -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
+<!-- lint-external-ref: last_leg_seconds -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 <!-- lint-external-ref: t11_run1 -- a run's tag: run.py's output folder runs/t11_run1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t11_run3 -- a run's tag: run.py's output folder runs/t11_run3, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t20_final1 -- a run's tag: run.py's output folder runs/t20_final1, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t20_final3 -- a run's tag: run.py's output folder runs/t20_final3, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t20_ref1 -- a run's tag: run.py's output folder runs/t20_ref1, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t20_cand1 -- a run's tag: run.py's output folder runs/t20_cand1, which git ignores and the lint does not index -->
+<!-- lint-external-ref: t20_ref2 -- a run's tag: run.py's output folder runs/t20_ref2, which git ignores and the lint does not index -->
+<!-- lint-external-ref: late_provider_delay -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
+<!-- lint-external-ref: walk_seconds -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
+<!-- lint-external-ref: join_tick -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
+<!-- lint-external-ref: server_address -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 
 ## 1. The timeline
 
@@ -69,7 +80,8 @@ succeeded, and per role the command line, pid, launch and exit times, exit code 
 ## 3. Ports and the host
 
 - **Port:** `run.py` binds a UDP socket to 127.0.0.1:0, takes the port the OS chose, closes it, and uses it only if
-  `netstat -ano -p UDP` does not list it; clients bind their own ephemeral ports. Every process binds 127.0.0.1 only.
+  `netstat -ano -p UDP` does not list it; clients bind their own ephemeral ports. Every process binds 127.0.0.1 only,
+  except in the `duel` scenario, which binds 0.0.0.0 (§9).
 - **The host check:** the runs are measurements, so `run.py` lists the processes (`tasklist`) and refuses (exit 3,
   nothing launched, no run folder) while a game or an Unreal Editor runs: names matching `wow*`, `overwatch*`,
   `diablo*`, `d4*`, `hearthstone*`, `sc2*`, `starcraft*`, `heroesofthestorm*`, `cod*`, `unrealeditor*` or
@@ -249,7 +261,7 @@ Divergence windows (118, 238, 358, 478); co-op takes 230 and 350 (and 238, 358),
 
 ```
 python tools/scenario/run.py terrain_walk --tag <T> [--bad-terrain-seed] [--provider-delay <S>] [--anchor <X,Y,Z>]
-       [--client-anchor <X,Y,Z>] [--anchor-range <M>] [--allow-busy] [--exe <standin.exe>]
+       [--client-anchor <X,Y,Z>] [--anchor-range <M>] [--last-leg-seconds <S>] [--allow-busy] [--exe <standin.exe>]
 python tools/scenario/check.py terrain_walk runs/<T>
 python tools/scenario/test_terrain_check.py
 ```
@@ -265,12 +277,16 @@ python tools/scenario/test_terrain_check.py
   the 16 checks pass at the test anchor (29952, 0, 29952), three runs of three, as at 0 (task 13's notes).
 - **The script** (`terrain_walk.py`): stand 300 ticks; walk +x 600 ticks across x = 64; walk +z 600 ticks across z = 64;
   walk diagonally (−0.7071, −0.7071) 900 ticks through the corner (64, 64); walk +x 5400 ticks across x = 64 and x = 128;
-  stand 300 ticks; quit at 8100. The server quits 120 ticks later. The walk speed is 1 m/s; og-brawler's input has no dash
+  stand 300 ticks; quit at 8100. The server quits 120 ticks later.
+- **`--last-leg-seconds S`** (task 77b) sets the last +x leg to S seconds (default 90, 5400 ticks); the walk's end, the
+  client's quit and the server's quit move with it. S must be a positive whole number of 60 Hz ticks, and the option is
+  refused for the other scenarios (exit 2). `run.json` records `last_leg_seconds`. With 660 the brawler walks from about
+  x = 60 to 720 m, past the toroidal images (7..9, 0) of the spawn ring's cells, the roaming run of task 77b's B7. The walk speed is 1 m/s; og-brawler's input has no dash
   (`OgbWorld-rationale.md` §11), so no leg dashes.
 - **`--allow-busy`** runs the scenario while a game or an editor runs (a headless run is allowed then); `run.json` records
   the busy list either way.
 
-**The checks** (`terrain_check.py`; one row per check, every clause seen failing in `test_terrain_check.py`, 32 poisons;
+**The checks** (`terrain_check.py`; one row per check, every clause seen failing in `test_terrain_check.py`, 35 poisons;
 its synthetic run walks a stretch with slope 0.3, so the rest height's slope term is pinned):
 
 | Check | Passes when |
@@ -283,13 +299,18 @@ its synthetic run walks a stretch with slope 0.3, so the rest height's slope ter
 | `streamed` | each peer adds a chunk after its start set (tick above 0) |
 | `rule-r-inserts` | no `[Terrain.Chunk] op=add` after the start has a counted body within G (the formula's) of the chunk |
 | `late`, `slot-collisions` | no `[Terrain.Late]`, no `[Terrain.SlotCollision]` on either peer |
-| `client-settles` | the client's own brawler is within 1 m of its spawn (the server's first sample) within 600 trace samples; the samples before are its pre-correction placeholder and are not checked below |
+| `chunk-slots` | every coordinate added on the peers has one slot across both peers' `[Terrain.Chunk] op=add` lines, and both `[Terrain.World]` lines end with the same `reserved=` (absent on both passes, for a pre-77b log) (task 77b) |
+| `client-settles` | the client's own brawler is within 1 m of its spawn (the server's first sample) within 600 trace samples. Before task 76d the samples before that were its pre-correction placeholder at the origin. Since 76d the client starts the brawler at the authority's position (`OgbWorld-rationale.md` §13), so the first sample is already there: a 76d run reports "after 0 trace samples". check.py's message still calls that sample "the pre-correction pose" |
 | `no-fall-through:<role>` | every sample has a surface under it, the root (the capsule centre) is never below the surface − 1 cm, and the capsule's bottom (centre − 0.96 m) is never below it either |
 | `drop` | the server's first samples start at least 1.5 m above the rest height and land (30 samples in a row within 2 cm of it) within 180 ticks |
 | `grounded-height:<role>` | from 60 samples after the landing, the height above the surface stays within 1 cm of the rest height, 1.06 m + 0.42 · (√(1 + slope²) − 1) for the triangle's slope |
 | `crossings` | the server's samples of the brawler change chunk at least 3 times, with at least one corner: both coordinates in one sample, or an x and a z change within 60 ticks |
 
-**Measured** (three runs, `t11_run1`–`t11_run3`): 16 of 16 checks each; 22 coordinates on both peers, equal hashes;
+Since task 77b there are 17 checks; the clean shipped run passes 17 of 17, with 22 coordinates on both peers, each in
+one slot, and `reserved=8` on both (the stand-in's ring, slots 64..71 of 72). A client line given another slot for (2, 0),
+or `reserved=9`, fails `chunk-slots` alone.
+
+**Measured** (three runs, `t11_run1`–`t11_run3`, before task 77b): 16 of 16 checks each; 22 coordinates on both peers, equal hashes;
 14 chunks streamed after the start set on each peer; 5 or 6 chunk changes and 1 corner; the drop 1.995–1.997 m, landing in
 39–40 ticks; no capsule bottom closer than 6.48 cm to the surface; grounded error at most 2.8 mm; the lead 4 ticks (5 in one
 window of run 3), the input delay 6.
@@ -315,3 +336,143 @@ window of run 3), the input delay 6.
 - **Missing terrain is caught** (not a G control): G = 1 mm with no lookahead (R_load = G + 1 mm) streams nothing after
   the start set; the brawler walks off the targets' chunks at tick 6776 and falls 46 m, and `guard`, `streamed`, `late`,
   both `no-fall-through` and both `grounded-height` fail.
+
+## 9. The `duel` scenario (task 20)
+
+```
+python tools/scenario/run.py duel --tag <T> [--grid-k <1..16>|none] [--walk-seconds <S>] [--no-combat]
+       [--server-address <A>] [--bind <A>] [--late-provider-delay <S>] [--allow-busy] [--exe <standin.exe>]
+python tools/scenario/check.py duel runs/<T>
+python tools/scenario/test_duel_check.py
+```
+
+Two headless clients fight far from the origin, walk away together, and a third client joins late. It is the first
+scenario with more than one client on streamed terrain, and the first with combat.
+
+- **Peers:** `server`, the duelists `client1` and `client2`, and the late `client3`. Every peer gets `--terrain-seed 7
+  --spawn-centre <A.x + 55>,<A.z + 58> --spawn-clearance 3.06 --anchor 29952,0,29952 --grid-k 16` (`duel.peer_args`).
+  So the duelists spawn at ring slots 0 and 1, (58, 58) and (57.12, 60.12) in the sim frame (2.29 m apart), and the
+  late client at slot 2, (55, 61). Each drops 2 m to its rest height, as in §8.
+- **The anchor.** The Backlog names (30 000, 0, 30 000). It is not on the 64 m chunk grid (30 000 / 64 = 468.75), and
+  `WorldManifest::validate` refuses it: the stand-in exits 4 with `OGB_BAD_ANCHOR` (16) in `[Standin.Exit]` (task 20's
+  notes). The scenario uses task 13's test anchor (29 952, 0, 29 952) instead, 468 chunks out, where terrain_walk
+  already passes (§8).
+- **The address (LAN-ready).** By default every peer binds 0.0.0.0, and the clients connect to `--server-address`
+  (default 127.0.0.1). A client on another machine passes the server's LAN address. A 0.0.0.0 bind is subject to the
+  host's firewall: the first one by an executable can raise Windows Firewall's prompt, and a cancelled prompt leaves an
+  inbound Block rule. Loopback traffic passes either way, so the scenario runs; a LAN peer needs the executable allowed.
+  `--bind 127.0.0.1` keeps every peer on loopback, for an executable at another path (a REF build, a mutant copy) that
+  has no rule.
+- **The slot grid, K = 16 (task 77, RQ-2).** The late client spawns on the ring while the duelists' ground is held
+  250–300 m away along +x. Its newcomer cells meet the duelists' held cells in one toroidal slot at K = 8: walking 250 m
+  collides with joiner slots 3–5, and 300 m with every joiner slot. At K = 16, none collides up to 600 m. The moving
+  body–body figure at K = 16 starts at 658.7 m, above the 600 m bound. The ring's own cells are reserved slots (task
+  77b), so only the body–body class remains. With K = 16 and 8 reserved cells, every `[Terrain.World]` line reads `K=16
+  slots=264 … reserved=8`. K is in the world identity, so every peer passes the same one.
+- **The script** (`duel.Plan`; the ticks are the epoch's, §1):
+
+  | Tick | `client1` (slot 0) | `client2` (slot 1) | What the logs show |
+  |---|---|---|---|
+  | 0 | stands | stands | the drop |
+  | 240 | attacks right toward client 2, for 10 ticks | | client 2's `HitFlinch` |
+  | 360–480 | | guards toward client 1 | |
+  | 380 | attacks left toward client 2, for 10 ticks | | client 1's `GuardFlinch` (guard blocked) |
+  | 540 | | attacks right toward client 1, for 10 ticks | client 1's `HitFlinch` |
+  | 660 | attacks left toward client 2, for 10 ticks | | client 2's `HitFlinch` |
+  | 780 | walks +x | walks +x | 265 s at 1 m/s (15 900 ticks; `--walk-seconds`) |
+  | 16 680 | stands | stands | |
+  | 16 740 | | | `run.py` starts `client3` |
+  | 18 540 | quits | quits | `client3` quits too; the server quits at 18 660 |
+
+  `attack` and `guard` are the stand-in's script commands (`Standin-rationale.md` §2). The aim is the unit direction
+  between the two ring slots, (−0.3827, 0.9239) from slot 0 to slot 1. Standing still, either button starts og-brawler's
+  forward swing (sequence 4; `dAttackDirection::classify` in `DAttackDirectionClassifier.h`).
+- **Why 265 m.** The late client must see duelists at least 250 m from every spawn point: the evict radius of 182.66 m
+  plus `R_t` of 64 m (task 76's design, F9), so its starts are off every spawn target's disc. It must also see them at
+  most 600 m from the nearest. The duelists are 263.8–264.8 m from the nearest spawn point when client 3 joins. 265 m also
+  lets REF run the same walk at K = 8. Before task 77b, the ring's cells held grid slots, and a body past x ≈ 329 m (sim)
+  reaches their K = 8 partners at x = 448 m. 58 + 265 = 323 m stays short of that.
+- **No ringout.** SeededTerrain 7 is unbounded, its heights −6 to 6 m, and the kill plane is at −11 m. A hit cannot
+  carry a brawler off the terrain or below the plane, so the scenario has no ringout. `baseline.json` records each
+  peer's `[Ringout.death]` count (`notes.ringout_deaths`, 0 in every run).
+- **`--grid-k none`** passes no `--grid-k` (the stand-in's default, 8), for a build without the flag. **`--no-combat`**
+  drops the `attack` and `guard` lines, for a build whose script parser lacks them. Both exist for REF (below).
+- **`--late-provider-delay <S>`** gives client 3 alone `--provider-delay S` (§8, `Standin-rationale.md` §5), so its
+  start must wait for its ground: the start gate's control (the seen-failing cases, below).
+- **`run.json`** adds `terrain_seed`, `anchor`, `grid_k`, `walk_seconds`, `combat`, `join_tick`, `server_address`,
+  `bind` and `late_provider_delay`. The other scenarios refuse the duel's options (exit 2).
+
+**The checks** (`duel_check.py`; 48 in all; task 11's checks run per client against the server):
+
+| Check | Passes when |
+|---|---|
+| `exit-codes`, `no-og-check-failed` | as in §8, over the four roles |
+| `world-lines` | every peer's `[Terrain.World]` line shows the run's K (`run.json`'s `grid_k`, 8 for `none`), `slots=` K² plus `reserved=`, and one `reserved=` value on every peer |
+| `hits:<role>` (server, client 1, client 2) | the peer logged og-brawler's `[Machine.transition] id=<X> tick=<t> <state> -> HitFlinch (inbound hit, …)` for each duelist's sim id. That line comes from the attack machine (`DAttackMachineSimulation.h`), on the tick the hit routing (`BrawlerHitRoutingSystem.h`) delivered the inbound hit. The evidence also lists the `GuardFlinch` ticks and the attack starts. Skipped for a `--no-combat` run |
+| `guard` | one `[StaticStream.Guard]` line, the same on every peer, whose G equals the formula (§8) |
+| `horizon:<client>` (3) | as §8's `horizon`, per client |
+| `chunk-hashes:<client>` (3) | the coordinates the server and that client both added have one hash each |
+| `chunk-slots`, `streamed`, `rule-r-inserts`, `late`, `slot-collisions` | as in §8, over every peer |
+| `client-settles:<client>`, `no-fall-through:server/<client>`, `no-fall-through:<client>`, `grounded-height:server/<client>`, `grounded-height:<client>`, `drop:<client>` (6 per client) | §8's checks of the client's own brawler, on the server's trace and its own |
+| `crossings:<duelist>` (2) | the server's trace of the duelist changes chunk at least 3 times. The walk is straight, so no corner is required |
+| `late-join-distance` | when the server spawns client 3's brawler, each duelist's last server sample is at least 250 m from every spawn point and at most 600 m from the nearest. The spawn points are the server's eight `[Terrain.Target]` lines plus the anchor |
+| `condition-c:<client>` (3) | every `[Terrain.Registered]` start has `T_end − authorityTick ≤ budget` (below) |
+| `late-near-starts:<client>` (3) | no `[Terrain.Late]` onset's chunk is within G of a `[Terrain.Start]` position of that client: the horizontal distance to the chunk's square, in the world frame. `[Terrain.Start]` logs x and z in the sim frame (metres from the anchor) and `[Terrain.Late]` a world chunk coordinate, so the check adds `run.json`'s anchor (`duel.ANCHOR` without one) to the start. `notes.starts` keeps the logged sim frame (`notes.starts_frame`) |
+| `no-waits:<client>` (3) | no `[Warning][SimHost.ClientStart] … waits to start` line |
+
+**The per-start report** (task 76's design §8.2; `duel_check.start_report`; printed, and kept in `baseline.json` under
+`notes.starts`), per client and sim id:
+- From `[Terrain.Registered] simId=X tick=t authorityTick=T_h age= budget=`: `age`, `budget`.
+- **`T_end`** is the `predictionTick` of the first `[Resim.Finish]` that follows, in log order, the id's first
+  `[Verbose][ResimProbe.Landing] id=X tick=t'` with `t' ≥ t` and `site` other than `Discarded`. `[Resim.Finish]` carries
+  no id, so "the next one in log order" is the attribution. It can only be late, so the check is conservative.
+  `lineage = T_end − t`. **Condition C:** `T_end − T_h ≤ budget`. A start with no such landing or finish fails.
+- `waitedFrames` and `waitedSeconds` from `[Terrain.Start]`. The largest `waitedSeconds` of `[SimHost.ClientStart]` and
+  the largest `waitedFrames` are reported per client, under `notes.waits`.
+- **Disagreeing landings:** the `[Verbose][DivergenceProbe.Correction] id=X … correct=0` lines with tick in
+  `[t, t + 120)`. A build before task 76d has no `[Terrain.Registered]` line, so the report also counts them from the
+  id's first `[ResimProbe.Landing]` tick, the anchor a REF log has too.
+
+**The rates** are §6's, per client (not gated), printed beside task 12's client-1 figures: 0.44 resims per minute and
+3572 corrections per minute. Corrections count every authority state compared, 120 per window, so that rate is a clock
+(task 12's report). The resims are the comparable figure.
+
+**Measured** (`t20_final1`–`t20_final3`, 2026-12-03, the host checked before and after with no game running): 48 of 48 in
+each. On every peer, `K=16 slots=264 reserved=8`. Every peer logs the same transitions in every run: client 2 hit at
+tick 406, client 1's `GuardFlinch` at 546, client 1 hit at 706 and client 2 hit at 826. 32 coordinates were added, each
+in one slot. There were no `[Terrain.Late]`, `[Terrain.SlotCollision]` or waiting lines. Per start, `age` was 5–9 ticks,
+`lineage` 3–5, and `T_end − T_h` 8–13 against a budget of 77. `waitedFrames` was 0–3, and the largest `waitedSeconds` of
+`[SimHost.ClientStart]` was 0.067. Each start had 1–2 disagreeing landings. Each duelist had 3 resims in 309 s
+(0.58 per minute), one per start, against task 12's 0.44. The late client had 3–6 resims in 30 s. Corrections ran at
+3586–3588 per minute.
+
+**REF** is og-brawler-bevy before task 76d (`git archive` of f8fd07a, built against the same `extern/`). It has no
+`--grid-k` and no `attack` or `guard`, so REF and CAND ran `--grid-k none --no-combat --bind 127.0.0.1`, interleaved REF,
+CAND, REF (`t20_ref1`, `t20_cand1`, `t20_ref2`). CAND passed 45 of 45 (no `hits` checks without combat). REF failed the 7
+checks that read lines added since: `world-lines` (no `K=`) and `condition-c` and `late-near-starts` on each client (no
+`[Terrain.Registered]` or `[Terrain.Start]`). REF's clients put every brawler, their own too, at the anchor, (29 952, 29 952),
+for 4–8 trace samples before its first correction. CAND's first sample of each was at the authority's position. On REF,
+the late client had 38–39 disagreeing landings in the 120 ticks from each duelist's first landing, and the duelists 1–2
+for each start. CAND had 1 for every start.
+
+**The seen-failing cases** (task 20's notes have the commands and the logs):
+- **`condition-c`:** a copy of a passing run with one `[Resim.Finish]` moved to `T_end` 16 963 (`T_h` 16 885, budget 77)
+  FAILS `condition-c:client3` with {1: (78, 77)}.
+- **`no-waits`:** a copy with a `waits to start` line FAILS `no-waits:client3`. Also, a real run with
+  `--late-provider-delay 5` (client 3's chunks held 5 s) logs 4 waiting lines and FAILS only `no-waits:client3`, with the
+  largest `waitedSeconds` 5.022.
+- **The start gate:** the same delayed run on a build whose `gateClientStart` always passes the ground test
+  (`OgbCapi-guards.md` G-16) starts duelist 2 on client 3 at sim x = 321.8 with `needed=0`. It then logs `[Terrain.Late]
+  coord=473,468 nearest=0.000` under that duelist, and that chunk is never added before the session ends 30 s later. It
+  FAILS `late` and `late-near-starts:client3` (46 of 48): six onsets within G of the starts of duelists 1 and 2, at
+  0–6.68 m. The gap for (472, 468), 1.839 m, equals the line's own `nearest=`.
+- **The knob:** a stand-in that sets `grid_k` after `WorldConfig::from_manifest` logs `K=8 slots=72` on every peer, and
+  `world-lines` FAILS.
+- **K = 8 at 300 m:** `--grid-k 8 --walk-seconds 300` FAILS `slot-collisions`: coordinates (467, 467) and (475, 467) share
+  slot 27, and (467, 470) and (475, 470) slot 51. Relative to the anchor's chunk these are (−1, −1)/(7, −1) and
+  (−1, 2)/(7, 2), task 77's geometry.
+- **The checker:** `test_duel_check.py` passes a synthetic clean run (48 of 48) at the anchor 0 and at `duel.ANCHOR`,
+  and poisons one clause per check. At `duel.ANCHOR`, a `[Terrain.Late]` at a start's chunk fails `late` and
+  `late-near-starts`, and one two chunks further fails only `late`. Each of 13 mutants of `duel_check.py`, each turning
+  one check into an always-pass or dropping one clause, makes the self-test fail. One of them drops the anchor term
+  from `late-near-starts`, and only the anchored case catches it (task 20 rework 1).

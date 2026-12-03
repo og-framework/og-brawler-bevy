@@ -8,16 +8,22 @@ use std::time::Duration;
 pub const USAGE: &str = "usage:
   standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
           [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
-  standin --client --connect <A:P> --headless [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>]
-          [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>] [FLOOR | TERRAIN]
+  standin --client --connect <A:P> [--headless | --screenshot-at <TICK>...] [--devices] [--bind <A>] [--tag <T>]
+          [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>] [--ready-timeout <S>] [--max-players <1..8>]
+          [FLOOR | TERRAIN]
+           (without --headless the client opens a 1280x720 window, VSync, at most 60 fps; F12 saves a screenshot,
+           and each --screenshot-at saves one at that script tick, both under runs/<T>/screenshots; --devices drives
+           the local players by the keyboard, the mouse and the gamepads, and lets the script's key, mouse, cursor
+           and look commands write synthetic device events)
   FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]
            (the flat box floor; default half extents 15,0.5,15 at 0,-0.5,0)
   TERRAIN: --terrain-seed <U64> [--spawn-centre <X,Z>] [--spawn-clearance <M>] [--provider-delay <S>]
-           [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>]
+           [--preload-target <X,Z>]... [--anchor <X,Y,Z>] [--anchor-range <M>] [--grid-k <1..16>]
            (streams SeededTerrain; --provider-delay holds the chunks requested after the start S seconds;
            each --preload-target, at most 7, replaces the next spawn slot from slot 1 on; --anchor is the sim
            frame's origin in world metres, default 0,0,0, the same on server and clients; --anchor-range is the
-           anchor-distance limit, default the library's)
+           anchor-distance limit, default the library's; --grid-k is the terrain's slot grid K, default 8, the
+           same on server and clients)
   standin            (prints the ABI version and the backend token)";
 
 /// `--max-players`' range: og-brawler's `hardPlayerCeiling`, the ABI's `max_players` range.
@@ -32,6 +38,12 @@ pub const DEFAULT_SPAWN_CLEARANCE: f32 = 1.2;
 
 /// `--preload-target`'s limit: the spawn slots after slot 0.
 pub const MAX_PRELOAD_TARGETS: usize = 7;
+
+/// `--screenshot-at`'s limit.
+pub const MAX_SCREENSHOTS: usize = 32;
+
+/// `--grid-k`'s range: the ABI's `OGB_MAX_GRID_K`.
+pub const MAX_GRID_K: u32 = 16;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -61,6 +73,10 @@ pub struct Args {
     pub preload_targets: Vec<[f64; 2]>,
     pub anchor: [f64; 3],
     pub anchor_range: Option<f32>,
+    pub grid_k: Option<u32>,
+    pub windowed: bool,
+    pub screenshot_at: Vec<u32>,
+    pub devices: bool,
 }
 
 impl Args {
@@ -97,6 +113,10 @@ impl Args {
             preload_targets: Vec::new(),
             anchor: [0.0; 3],
             anchor_range: None,
+            grid_k: None,
+            windowed: false,
+            screenshot_at: Vec::new(),
+            devices: false,
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
@@ -104,6 +124,17 @@ impl Args {
                 "--server" => server = true,
                 "--client" => client = true,
                 "--headless" => headless = true,
+                "--devices" => args.devices = true,
+                "--screenshot-at" => {
+                    let text = value()?;
+                    let tick: u32 = text
+                        .parse()
+                        .map_err(|_| format!("--screenshot-at {text}: not a script tick"))?;
+                    if args.screenshot_at.len() == MAX_SCREENSHOTS {
+                        return Err(format!("--screenshot-at: at most {MAX_SCREENSHOTS}"));
+                    }
+                    args.screenshot_at.push(tick);
+                }
                 "--port" => port = Some(parse_port(&value()?)?),
                 "--connect" => {
                     let text = value()?;
@@ -186,6 +217,7 @@ impl Args {
                             })?,
                     );
                 }
+                "--grid-k" => args.grid_k = Some(parse_count("--grid-k", &value()?, MAX_GRID_K)?),
                 "--spawn-clearance" => {
                     let text = value()?;
                     args.spawn_clearance = text
@@ -211,6 +243,11 @@ impl Args {
                     .to_owned(),
             );
         }
+        if args.terrain_seed.is_none() && args.grid_k.is_some() {
+            return Err(
+                "--grid-k needs --terrain-seed: it is the streamed terrain's slot grid".to_owned(),
+            );
+        }
         if args.terrain_seed.is_none() && !args.preload_targets.is_empty() {
             return Err(
                 "--preload-target needs --terrain-seed: it preloads streamed terrain".to_owned(),
@@ -228,6 +265,14 @@ impl Args {
                 if connect.is_some() {
                     return Err("--connect is a client argument".to_owned());
                 }
+                if !args.screenshot_at.is_empty() {
+                    return Err("--screenshot-at is a windowed client argument".to_owned());
+                }
+                if args.devices {
+                    return Err(
+                        "--devices is a client argument: the server has no local player".to_owned(),
+                    );
+                }
                 Mode::Server {
                     port: port.ok_or("--server needs --port")?,
                 }
@@ -244,12 +289,10 @@ impl Args {
                             .to_owned(),
                     );
                 }
-                if !headless {
-                    return Err(
-                        "--client needs --headless: the windowed client is not built yet"
-                            .to_owned(),
-                    );
+                if headless && !args.screenshot_at.is_empty() {
+                    return Err("--screenshot-at needs the window: drop --headless".to_owned());
                 }
+                args.windowed = !headless;
                 Mode::Client {
                     server: connect.ok_or("--client needs --connect")?,
                 }
@@ -403,6 +446,30 @@ mod tests {
     }
 
     #[test]
+    fn a_client_without_headless_is_windowed_and_takes_its_screenshot_ticks() {
+        let headless = parse(&["--client", "--connect", "127.0.0.1:7001", "--headless"]).unwrap();
+        assert!(!headless.windowed);
+        assert!(headless.screenshot_at.is_empty());
+        let windowed = parse(&[
+            "--client",
+            "--connect",
+            "127.0.0.1:7001",
+            "--screenshot-at",
+            "300",
+            "--screenshot-at",
+            "60",
+        ])
+        .unwrap();
+        assert!(windowed.windowed);
+        assert_eq!(windowed.screenshot_at, vec![300, 60]);
+        let server = parse(&["--server", "--port", "7001"]).unwrap();
+        assert!(!server.windowed);
+        assert!(!server.devices && !headless.devices);
+        let devices = parse(&["--client", "--connect", "127.0.0.1:7001", "--devices"]).unwrap();
+        assert!(devices.devices && devices.windowed);
+    }
+
+    #[test]
     fn the_coop_limits_parse_and_only_the_server_takes_the_local_one() {
         let server = parse(&[
             "--server",
@@ -495,6 +562,41 @@ mod tests {
             words.extend(flag);
             assert!(parse(&words).unwrap_err().contains("--terrain-seed"));
         }
+    }
+
+    #[test]
+    fn the_grid_k_takes_1_to_16_and_needs_the_terrain() {
+        let terrain = ["--server", "--port", "7001", "--terrain-seed", "7"];
+        assert_eq!(parse(&terrain).unwrap().grid_k, None);
+        for k in ["1", "8", "16"] {
+            let mut words = terrain.to_vec();
+            words.extend(["--grid-k", k]);
+            assert_eq!(parse(&words).unwrap().grid_k, Some(k.parse().unwrap()));
+        }
+        for k in ["0", "17", "-1", "8.5", "sixteen"] {
+            let mut words = terrain.to_vec();
+            words.extend(["--grid-k", k]);
+            assert_eq!(
+                parse(&words).unwrap_err(),
+                format!("--grid-k {k}: not a count in 1..16")
+            );
+        }
+        let client = parse(&[
+            "--client",
+            "--connect",
+            "127.0.0.1:7001",
+            "--headless",
+            "--terrain-seed",
+            "7",
+            "--grid-k",
+            "16",
+        ])
+        .unwrap();
+        assert_eq!(client.grid_k, Some(16));
+        assert_eq!(
+            parse(&["--server", "--port", "7001", "--grid-k", "16"]).unwrap_err(),
+            "--grid-k needs --terrain-seed: it is the streamed terrain's slot grid"
+        );
     }
 
     #[test]
@@ -611,8 +713,25 @@ mod tests {
             &["--server", "--port", "0"],
             &["--server", "--port", "70000"],
             &["--server", "--client", "--port", "1"],
-            &["--client", "--connect", "127.0.0.1:7001"],
             &["--client", "--headless"],
+            &[
+                "--client",
+                "--headless",
+                "--connect",
+                "127.0.0.1:1",
+                "--screenshot-at",
+                "5",
+            ],
+            &["--server", "--port", "1", "--screenshot-at", "5"],
+            &["--server", "--port", "1", "--devices"],
+            &[
+                "--client",
+                "--connect",
+                "127.0.0.1:1",
+                "--screenshot-at",
+                "-1",
+            ],
+            &["--client", "--connect", "127.0.0.1:1", "--screenshot-at"],
             &["--client", "--headless", "--connect", "localhost:1"],
             &[
                 "--client",

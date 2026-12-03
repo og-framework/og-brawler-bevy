@@ -50,11 +50,24 @@ public:
 	void configure(const StreamedStaticConfig& config) { m_config = config; }
 	const StreamedStaticConfig& config() const { return m_config; }
 
-	void post(StreamedChange change)
+	uint64_t post(StreamedChange change)
 	{
 		const std::lock_guard<std::mutex> lock(m_mutex);
 		m_pending.push_back(std::move(change));
+		return ++m_posts;
 	}
+
+	uint64_t posts()
+	{
+		const std::lock_guard<std::mutex> lock(m_mutex);
+		return m_posts;
+	}
+
+	void noteApplied(uint64_t posts) { m_appliedPosts.store(posts, std::memory_order_release); }
+	uint64_t appliedPosts() const { return m_appliedPosts.load(std::memory_order_acquire); }
+
+	bool hostBound() const { return m_hostBound; }
+	void bindHost() { m_hostBound = true; }
 
 	std::size_t pending()
 	{
@@ -89,6 +102,9 @@ private:
 	std::mutex                  m_mutex;
 	std::vector<StreamedChange> m_pending;
 	std::function<void()>       m_ownerDrain;
+	uint64_t                    m_posts = 0u;
+	std::atomic<uint64_t>       m_appliedPosts{ 0u };
+	bool                        m_hostBound = false;
 };
 
 inline thread_local StreamedChanges* t_capturingChanges = nullptr;
@@ -104,8 +120,13 @@ public:
 		: Base(engine)
 		, m_changes(t_capturingChanges)
 	{
-		if (m_changes != nullptr)
-			m_changes->bindOwnerDrain([this] { drainOnOwnerThread(); });
+		if (m_changes == nullptr)
+			return;
+		OG_CHECK(!m_changes->hostBound(),
+			"ogbCapi::StreamingWorldHost: one world host per StreamedChanges, so the host's queued count, which counts drained "
+			"changes in post order, equals StreamedChanges' post count, and noteApplied publishes a post count (task 76d)");
+		m_changes->bindHost();
+		m_changes->bindOwnerDrain([this] { drainOnOwnerThread(); });
 	}
 
 	~StreamingWorldHost()
@@ -135,6 +156,8 @@ public:
 		const uint64_t queuedBefore = m_queued.load(std::memory_order_acquire);
 		Base::applyStreamedStatics_Step();
 		m_applied.store(queuedBefore, std::memory_order_release);
+		if (m_changes != nullptr)
+			m_changes->noteApplied(queuedBefore);
 	}
 
 	void drainOnOwnerThread()

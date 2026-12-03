@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: BUSL-1.1 -->
 # The Rust crates' guards
 
-Prohibitions for `crates/og-brawler/src/log_sink.rs`. Each has a tag at its site. Ids are never reused.
+Prohibitions for `crates/og-brawler/src/log_sink.rs` and `crates/og-brawler/src/present.rs`. Each has a tag at its site.
+Ids are never reused.
 
 ## G-01 — the C log callback never blocks and never calls the logger
 
@@ -16,3 +17,14 @@ Prohibitions for `crates/og-brawler/src/log_sink.rs`. Each has a tag at its site
   or the socket for as long as it writes.
 - **What breaks if it moves:** the callback must stay a copy of the line plus a non-blocking push. A full channel drops
   the line and counts it (`log_lines_dropped`); the next drain reports the count (`OgbCrates-rationale.md` §5).
+
+## G-02 — the model's slices are `'static` only because the C ABI's model is
+
+- **Site:** `crates/og-brawler/src/present.rs`, `humanoid_model`, the `unsafe` block of `slice::from_raw_parts`.
+- **Prohibition:** do not give a slice built from an ABI pointer a lifetime longer than the ABI promises. Here it is
+  `'static` because `ogb_humanoid_model` points into a model the C ABI builds once and never frees
+  (`OgbCapi-guards.md` G-15). Do not copy this pattern to `ogb_peer_present`'s pose frames: their array is the peer's and
+  is rewritten by its next present, so `Peer::present_into` copies them out at once.
+- **Consequence:** a slice that outlives its storage reads freed memory, in safe code, with no error.
+- **What breaks if it moves:** if the C ABI ever rebuilds or frees the model, `HumanoidModel` must copy its arrays (or
+  borrow from a value that owns them) instead of holding `&'static` slices.

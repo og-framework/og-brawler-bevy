@@ -3,8 +3,10 @@
 
 mod args;
 mod delayed;
+mod devices;
 mod file_log;
 mod script;
+mod windowed;
 
 use std::fs;
 use std::net::SocketAddrV4;
@@ -86,10 +88,14 @@ fn terrain_world(
     seed: u64,
     anchor: [f64; 3],
     anchor_range: Option<f32>,
+    grid_k: Option<u32>,
 ) -> og_brawler::Result<(SeededTerrain, WorldConfig)> {
     let terrain = SeededTerrain::new(seed).map_err(|_| og_brawler::Error::InvalidArgument)?;
     let golden = terrain.chunk(ChunkCoord::ORIGIN).content_hash();
-    let manifest = WorldManifest::new(&terrain, anchor, golden);
+    let mut manifest = WorldManifest::new(&terrain, anchor, golden);
+    if let Some(k) = grid_k {
+        manifest.slots.grid_k = k;
+    }
     let world = WorldConfig::from_manifest(&manifest)?;
     let world = match anchor_range {
         Some(metres) => world.anchor_range_metres(metres),
@@ -125,7 +131,7 @@ fn peer_config(args: &Args) -> og_brawler::Result<(PeerConfig, Option<SeededTerr
     let Some(seed) = args.terrain_seed else {
         return Ok((config, None));
     };
-    let (terrain, world) = terrain_world(seed, args.anchor, args.anchor_range)?;
+    let (terrain, world) = terrain_world(seed, args.anchor, args.anchor_range, args.grid_k)?;
     let config = config.world(Some(world)).spawn_points_on(
         &terrain,
         &terrain_spawn_points(args.spawn_centre, &args.preload_targets),
@@ -310,6 +316,7 @@ fn run_script(
     mut run: ResMut<ScriptRun>,
     status: Res<PeerStatus>,
     mut inputs: ResMut<LocalScriptedInputs>,
+    mut devices: ResMut<devices::DeviceQueue>,
     mut joins: MessageWriter<RequestLocalPlayerJoin>,
     mut leaves: MessageWriter<RequestLocalPlayerLeave>,
     mut exits: MessageWriter<AppExit>,
@@ -351,6 +358,7 @@ fn run_script(
             Command::LeaveLocal => {
                 leaves.write(RequestLocalPlayerLeave);
             }
+            command if command.is_device() => devices.0.push(command),
             command => {
                 if let Some((local_index, input)) = input_of(command) {
                     inputs.players[usize::from(local_index)] = Some(input);
@@ -493,6 +501,10 @@ fn main() -> ExitCode {
         },
         None => Script::default(),
     };
+    if script.has_device_steps() && !args.devices {
+        eprintln!("standin: the script's key, mouse, cursor and look commands need --devices");
+        return ExitCode::from(EXIT_USAGE);
+    }
     let log_path = Path::new("runs")
         .join(&args.tag)
         .join(format!("{}.log", args.role));
@@ -531,8 +543,12 @@ fn main() -> ExitCode {
     }
 
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(FRAME)))
-        .add_plugins(OgBrawlerPlugin::new(config))
+    if args.windowed {
+        windowed::install(&mut app, &args.tag, &args.role, &args.screenshot_at);
+    } else {
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(FRAME)));
+    }
+    app.add_plugins(OgBrawlerPlugin::new(config))
         .insert_resource(ScriptRun {
             script,
             next: 0,
@@ -548,6 +564,7 @@ fn main() -> ExitCode {
             exiting: false,
         })
         .init_resource::<TraceRun>()
+        .init_resource::<devices::DeviceQueue>()
         .add_systems(First, run_script)
         .add_systems(
             Update,
@@ -571,6 +588,9 @@ fn main() -> ExitCode {
     }
     if args.floor_given() {
         app.insert_resource(FlatFloor::of(&config));
+    }
+    if args.devices {
+        devices::install(&mut app, args.windowed);
     }
     let exit = app.run();
     drop(app);
@@ -600,5 +620,51 @@ mod tests {
         let plan = terrain_spawn_points([55.0, 58.0], &full);
         assert_eq!(plan[0], ring[0]);
         assert_eq!(&plan[1..], &full[..]);
+    }
+
+    #[test]
+    fn the_grid_k_reaches_the_world_and_its_range_is_the_librarys() {
+        let anchor = [29952.0, 0.0, 29952.0];
+        let k_of =
+            |grid_k| terrain_world(7, anchor, None, grid_k).map(|(_, world)| world.as_raw().grid_k);
+        assert_eq!(k_of(None).unwrap(), 8);
+        assert_eq!(k_of(Some(16)).unwrap(), 16);
+        assert_eq!(k_of(Some(1)).unwrap(), 1);
+        assert_eq!(k_of(Some(args::MAX_GRID_K)).unwrap(), args::MAX_GRID_K);
+        assert!(k_of(Some(args::MAX_GRID_K + 1)).is_err());
+        assert!(k_of(Some(0)).is_err());
+        let identity = |grid_k| {
+            terrain_world(7, anchor, None, grid_k)
+                .unwrap()
+                .1
+                .identity()
+                .unwrap()
+        };
+        assert_ne!(identity(Some(16)), identity(None));
+        assert_eq!(identity(Some(8)), identity(None));
+    }
+
+    #[test]
+    fn the_grid_k_flag_reaches_the_peer_config() {
+        let k_of = |extra: &[&str]| {
+            let words = [
+                "--server",
+                "--port",
+                "7001",
+                "--terrain-seed",
+                "7",
+                "--anchor",
+                "29952,0,29952",
+                "--spawn-centre",
+                "30007,30010",
+            ];
+            let args =
+                Args::parse(words.iter().chain(extra).map(|word| (*word).to_owned())).unwrap();
+            let (config, _) = peer_config(&args).unwrap();
+            config.world_config().unwrap().as_raw().grid_k
+        };
+        assert_eq!(k_of(&[]), 8);
+        assert_eq!(k_of(&["--grid-k", "16"]), 16);
+        assert_eq!(k_of(&["--grid-k", "3"]), 3);
     }
 }

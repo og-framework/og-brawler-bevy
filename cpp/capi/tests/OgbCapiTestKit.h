@@ -189,7 +189,15 @@ inline float latticeHeight(std::int64_t i, std::int64_t j, std::uint32_t seed)
 class TerrainHost
 {
 public:
-	TerrainHost(const ogb_world_manifest& manifest, std::uint32_t seed) : m_manifest(manifest), m_seed(seed) {}
+	using HeightFunction = std::function<float(std::int64_t, std::int64_t)>;
+
+	TerrainHost(const ogb_world_manifest& manifest, std::uint32_t seed)
+		: m_manifest(manifest)
+		, m_height([seed](std::int64_t i, std::int64_t j) { return latticeHeight(i, j, seed); })
+	{
+	}
+
+	TerrainHost(const ogb_world_manifest& manifest, HeightFunction height) : m_manifest(manifest), m_height(std::move(height)) {}
 
 	ogb_world_offer offerOf(std::int32_t cx, std::int32_t cz, std::vector<float>& heights) const
 	{
@@ -200,7 +208,7 @@ public:
 		for (std::uint32_t row = 0u; row < side; ++row)
 		{
 			for (std::uint32_t column = 0u; column < side; ++column)
-				heights[static_cast<std::size_t>(row) * side + column] = latticeHeight(i0 + column, j0 + row, m_seed);
+				heights[static_cast<std::size_t>(row) * side + column] = m_height(i0 + column, j0 + row);
 		}
 		ogb_world_offer offer{};
 		offer.struct_size = sizeof(ogb_world_offer);
@@ -253,17 +261,17 @@ public:
 		const std::int64_t j = static_cast<std::int64_t>(std::floor(gz));
 		const double fx = gx - static_cast<double>(i);
 		const double fz = gz - static_cast<double>(j);
-		const double h00 = latticeHeight(i, j, m_seed);
-		const double h10 = latticeHeight(i + 1, j, m_seed);
-		const double h01 = latticeHeight(i, j + 1, m_seed);
-		const double h11 = latticeHeight(i + 1, j + 1, m_seed);
+		const double h00 = m_height(i, j);
+		const double h10 = m_height(i + 1, j);
+		const double h01 = m_height(i, j + 1);
+		const double h11 = m_height(i + 1, j + 1);
 		const double h = fz >= fx ? h00 + fz * (h01 - h00) + fx * (h11 - h01) : h00 + fz * (h11 - h10) + fx * (h10 - h00);
 		return static_cast<float>(h);
 	}
 
 private:
 	ogb_world_manifest                m_manifest;
-	std::uint32_t                     m_seed;
+	HeightFunction                    m_height;
 	mutable std::mutex                m_mutex;
 	std::map<ogb_status, std::uint32_t> m_statuses;
 };

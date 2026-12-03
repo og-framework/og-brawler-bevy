@@ -108,7 +108,11 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 | `brawlers()`, `brawlers_into(&mut Vec)` | `Brawler {sim_id, local_index: Option<u8>, is_local}` | — in practice |
 | `poses()`, `poses_into(&mut Vec)` | `Pose {sim_id, applied, has_rotation, local f32[3], rotation (x, y, z, w), world f64[3]}` | — in practice |
 | `anchor()` | the anchor, f64 metres: the world's, 0 for a floor peer | — in practice |
+| `present_into(&mut Vec<PoseFrame>)` | `ogb_peer_present`, copied out at once: `PoseFrame {sim_id, tint_index, local, supported, frozen, machine_state, active_attack_sequence, root, facing (x, y, z, w), guard_up}` (§11) | — in practice |
+| `humanoid_model()`, `palette()` | process-wide: `HumanoidModel` (`&'static` slices, G-02) and `Palette` (§11) | `AbiMismatch` |
+| `set_camera_settings(&CameraSettings)`, `camera(local_index, aspect)` | `ogb_peer_set_camera_settings` and `ogb_peer_camera`: `Option<CameraView>`, `None` while the player has no presented brawler (§11) | `WrongRole` (authority), `InvalidArgument`, `BadState` |
 | `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps; an index of 1 to 3 that is not live is dropped and counted (`OgbCapi-rationale.md` §3) | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
+| `set_controls(local_index, &Controls)` | one local player's devices this frame (`OgbControls-rationale.md`): `Controls {bound, primary, move_keys, dpad_held, left_stick, right_stick, look, cursor: Option<Cursor>, left_attack, right_attack, hold_guard, toggle_block_look, scheme: Option<MovementScheme>}`; `Cursor {position, ray_origin, ray_direction}` | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
 | `local_player_join()`, `local_player_leave()` | `ogb_peer_local_player_join` and `_leave`: the index asked for (`OgbCapi-rationale.md` §11) | `WrongRole`, `BadState`, `NotConnected`, `LocalPlayerLimit` (join), `NoLocalPlayer` (leave) |
 | `local_player_request(LocalPlayerOp, local_index)` | `ogb_peer_local_player_request`, the explicit form | `WrongRole`, `InvalidArgument` (index 4 or more), `BadState`, `NotConnected` |
 | `local_players()` | `Vec<LocalPlayer>`, one per index 0 to 3: `LocalPlayer {local_index, state: LocalPlayerState, sim_id: Option<u32>, last_refusal: Option<LocalPlayerRefusal>, refusal_serial}` | `WrongRole` |
@@ -122,6 +126,8 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 - `frame` takes a `Duration`, which cannot be negative or NaN, so the C refusal of such a `dt` cannot be reached.
 - `ScriptedInput`'s attacks are `bool`, so the C refusal of an attack byte above 1 cannot be reached; `reserved0` is always
   0, and the struct prefix is filled by the crate.
+- `Controls`' flags are `bool` fields and its scheme a `MovementScheme`, so the C refusals of an unknown flag and a
+  scheme above 4 cannot be reached; `cursor: None` clears `OGB_CONTROLS_CURSOR` and zeroes the cursor fields.
 - `Peer` is `!Send + !Sync` (`assert_not_impl_any!(Peer: Send, Sync)`), so `OGB_WRONG_THREAD` cannot be reached from safe
   code (§6). `Peer` is not `Clone` either (`assert_not_impl_any!(Peer: Clone)`): a clone would destroy the handle twice.
 - `Brawler::local_index` is `None` for `OGB_NO_LOCAL_INDEX`, and `PeerInfo::own_sim_id` is `None` for 0, which the ABI uses
@@ -252,6 +258,12 @@ destroyed twice: `Peer` is neither `Clone` nor `Copy`, and only `Drop` destroys.
   and `kill_plane(None)` do not; nine spawn points are `InvalidArgument`. A client's default identity equals the
   authority's.
 - **`the_local_coop_key_names_are_og_brawlers`:** `Tab` and `End`.
+- **`the_controls_reach_the_abi_and_the_authority_refuses_them`** (task 17b): `WrongRole` on the authority, after the
+  value check (`InvalidArgument` for a NaN look and for index 4). The unit test `each_control_sets_its_own_flag_and_field`
+  (`src/types.rs`) checks `Controls::to_raw`, flag by flag and field by field.
+- Task 16's four: the model is one triangle mesh whose two calls return the same slices; the palette's ten opaque tints
+  and fifteen opaque colours; `CameraSettings::default()` is Unreal's iso rotation and spring arm; the authority presents
+  nothing and refuses the camera (`WrongRole`), after the aspect check (`InvalidArgument`).
 - **`the_coop_limits_reach_the_config_stay_out_of_the_identity_and_are_checked_at_create`** (task 55): the defaults are 8
   and 4; the two builders write their own fields and leave the identity unchanged; `Peer::create` accepts 3 and 1 and
   refuses 0 and 9 players, and 0 and 5 per connection, with `InvalidArgument`. **Seen failing:** the per-connection
@@ -346,3 +358,32 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
   point at the origin with a 30 km anchor, refused with `BeyondAnchorRange` from every entry point; a peer at the test
   anchor reports it; TiledTerrain's P = 3 repeats the origin's chunks at the test anchor, and P = 5 does not
   (`OgbWorld-rationale.md` §12).
+
+## 11. Presentation and the camera (task 16)
+
+`src/present.rs` wraps the C ABI's task-16 functions (`OgbCapi-rationale.md` §12):
+- **`PoseFrame`** is `ogb_pose_frame` with its flags as `bool`s; `Peer::present_into` copies the peer's array into the
+  caller's `Vec` before it returns, because the next present rewrites it. Its element size is the bindgen struct's.
+- **`HumanoidModel`** holds the body mesh as `&'static` slices of `[f32; 3]`, `[f32; 2]` and `[f32; 4]` arrays, read in
+  place: the C ABI builds the model once and never frees it (G-02; `OgbCapi-guards.md` G-15). A null pointer is
+  `InvalidArgument`. A host copies them into its own mesh once.
+- **`Palette`** is the ten tints (linear RGBA) and the fifteen visualization colours (sRGB bytes), copied.
+- **`CameraSettings`** is `ogb_camera_settings` with its three invert flags and the collision test as `bool`s, so the C
+  refusal of a flag above 1 cannot be reached; `Default` is `ogb_camera_settings_init`. The fov axis stays a `u32`
+  (`OGB_FOV_AXIS_HORIZONTAL` or `OGB_FOV_AXIS_SHORTER`); another value is the C side's `InvalidArgument`.
+- **`CameraView`** is `ogb_camera_view` for `OGB_CAMERA_SOLO`: `CameraView::from_raw` is `None` for any other mode, so
+  `Peer::camera` returns `Ok(None)` while the player has no presented brawler. `collided` is `OGB_CAMERA_COLLIDED`.
+
+## 12. The draw list (task 19)
+
+`src/draw_list.rs` reads `ogb_present`'s views (`OgbPresent-rationale.md` §1) in place:
+- **The element types** (`VizCommand`, `VizVertex`, `VizLine`, `VizArc`, `VizBatch`, `VizSphere`, `VizPoint`, `VizBox`,
+  `TimedSphere`) are `#[repr(C)]` copies of the bindgen structs with public fields. `same_layout!` asserts at compile
+  time that each has its bindgen struct's size, alignment and every field's offset, so a slice of one is a slice of the
+  other. `VizOp::from_raw` maps an `OGB_VIZ_OP_*` value; an unknown one is `None`, for a later op.
+- **`Peer::draw_list(&self) -> Result<DrawList<'_>>`** calls `ogb_peer_present` with the full struct and returns the ten
+  slices, borrowed from the peer: `Peer::frame` takes `&mut self`, so no slice outlives the frame that rewrites the
+  buffers, and `Peer` is not `Sync`, so no other thread frames it meanwhile. A null pointer or a zero count is an empty
+  slice. `present_into` and `draw_list` share one private `raw_present`; each call is one `ogb_peer_present`.
+- **Tests:** `draw_list`'s unit tests (op mapping, null views, the buffers read in place); `api.rs`'s authority case
+  (an empty list, frame 0); `session.rs`'s client walk (a list with lines, its own brawler as owner, no overflow).

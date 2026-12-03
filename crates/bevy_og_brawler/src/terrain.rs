@@ -16,6 +16,14 @@ pub struct BrawlerTerrain {
     released: Vec<WorldChunk>,
     offered: u64,
     not_wanted: u64,
+    render: Option<RenderQueue>,
+}
+
+/// The chunks the peer accepted and released since the renderer last took them.
+#[derive(Debug, Default)]
+pub(crate) struct RenderQueue {
+    pub(crate) accepted: Vec<Chunk>,
+    pub(crate) released: Vec<ChunkCoord>,
 }
 
 impl BrawlerTerrain {
@@ -28,7 +36,12 @@ impl BrawlerTerrain {
             released: Vec::new(),
             offered: 0,
             not_wanted: 0,
+            render: None,
         }
+    }
+
+    pub(crate) fn render_queue(&mut self) -> &mut RenderQueue {
+        self.render.get_or_insert_with(RenderQueue::default)
     }
 
     /// The provider.
@@ -83,10 +96,14 @@ pub(crate) fn stream<P: TerrainDoor>(
         released,
         offered,
         not_wanted,
+        render,
     } = terrain;
     peer.world_released_into(released)?;
     for chunk in released.iter() {
         requested.remove(&chunk.coord);
+        if let Some(render) = render.as_mut() {
+            render.released.push(chunk.coord);
+        }
     }
     peer.world_wanted_into(wanted)?;
     for chunk in wanted.iter() {
@@ -106,7 +123,12 @@ pub(crate) fn stream<P: TerrainDoor>(
     }
     while let Some(chunk) = provider.poll() {
         match peer.offer_chunk(&chunk) {
-            Ok(()) => *offered += 1,
+            Ok(()) => {
+                *offered += 1;
+                if let Some(render) = render.as_mut() {
+                    render.accepted.push(chunk);
+                }
+            }
             Err(Error::NotWanted) => {
                 *not_wanted += 1;
                 requested.remove(&chunk.coord);

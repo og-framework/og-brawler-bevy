@@ -13,5 +13,17 @@ publish.workspace = true
 og-brawler.workspace = true
 og-terrain.workspace = true
 bevy_og_brawler = { path = "../../crates/bevy_og_brawler" }
-bevy = { version = "=0.19.1", default-features = false, features = ["std", "multi_threaded"] }
+bevy = { version = "=0.19.1", default-features = false, features = [
+    "std",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_winit",
+    "bevy_window",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_gizmos_render",
+    "png",
+    "bevy_gilrs",
+] }
 log = "0.4.35"

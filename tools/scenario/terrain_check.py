@@ -17,6 +17,7 @@ GUARD = re.compile(r"\[StaticStream\.Guard\] vMax=([\d.]+) horizontal=([\d.]+) v
                    r"window=(\d+) lead=(\d+) inputDelay=(\d+) margin=(\d+) remoteHorizon=(\d+) guardTicks=(\d+) "
                    r"bodyRadius=([\d.]+) G=([\d.]+) load=([\d.]+) evict=([\d.]+) target=([\d.]+) evictDelayTicks=(\d+)")
 WORLD = re.compile(r"\[Terrain\.World\] role=(\w+) cells=(\d+) spacing=([\d.]+) origin=(-?[\d.]+),(-?[\d.]+)")
+RESERVED = re.compile(r"\[Terrain\.World\] role=\w+ .* reserved=(\d+)$")
 HORIZON = re.compile(r"\[Terrain\.Horizon\] lead=(\d+) inputDelay=(\d+) configuredLead=(\d+) configuredInputDelay=(\d+)")
 OWN = re.compile(r"\[Standin\.Ready\] role=\w+ port=\d+ own_sim_id=(\d+)")
 
@@ -166,6 +167,7 @@ class TerrainChecker:
         chunk_metres = cells * spacing
 
         hashes = {}
+        slots = {}
         streamed = {}
         rule_r = []
         for role in terrain_walk.ROLES:
@@ -176,6 +178,7 @@ class TerrainChecker:
                 if match.group(1) != "add":
                     continue
                 adds.setdefault(coord, set()).add(match.group(5))
+                slots.setdefault(coord, set()).add(int(match.group(4)))
                 nearest = float(match.group(7))
                 if int(match.group(6)) > 0:
                     streamed[role] += 1
@@ -188,6 +191,14 @@ class TerrainChecker:
         self.check("chunk-hashes", common and not differing,
                    "%d coordinates loaded on both peers, %d with differing hashes %s" % (
                        len(common), len(differing), differing[:8]))
+        several = sorted((coord, sorted(found)) for coord, found in slots.items() if len(found) != 1)
+        reserved = {}
+        for role in terrain_walk.ROLES:
+            found = self.logs[role].matching(RESERVED)
+            reserved[role] = int(found[0][1].group(1)) if found else None
+        self.check("chunk-slots", not several and len(set(reserved.values())) == 1,
+                   "%d coordinates added on the peers, %d with more than one slot %s; reserved= per peer %s" % (
+                       len(slots), len(several), several[:8], reserved))
         self.check("streamed", all(count > 0 for count in streamed.values()),
                    "chunks added after the start set: %s" % streamed)
         self.check("rule-r-inserts", guard is not None and not rule_r,
