@@ -37,6 +37,9 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 <!-- lint-external-ref: t20_ref1 -- a run's tag: run.py's output folder runs/t20_ref1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t20_cand1 -- a run's tag: run.py's output folder runs/t20_cand1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t20_ref2 -- a run's tag: run.py's output folder runs/t20_ref2, which git ignores and the lint does not index -->
+<!-- lint-external-ref: g21_duel_far_1 -- a run's tag: gate 21's kept run, in the initiative's gate folder outside this tree -->
+<!-- lint-external-ref: g21_duel_far_noshots_2 -- a run's tag: gate 21's kept run, in the initiative's gate folder outside this tree -->
+<!-- lint-external-ref: rv21_duel_far_1 -- a run's tag: gate 21's review run, in the initiative's gate folder outside this tree -->
 <!-- lint-external-ref: late_provider_delay -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 <!-- lint-external-ref: walk_seconds -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 <!-- lint-external-ref: join_tick -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
@@ -402,7 +405,8 @@ scenario with more than one client on streamed terrain, and the first with comba
 - **`run.json`** adds `terrain_seed`, `anchor`, `grid_k`, `walk_seconds`, `combat`, `join_tick`, `server_address`,
   `bind` and `late_provider_delay`. The other scenarios refuse the duel's options (exit 2).
 
-**The checks** (`duel_check.py`; 48 in all; task 11's checks run per client against the server):
+**The checks** (`duel_check.py`; 51 in all, 45 for a `--no-combat` run; task 11's checks run per client against the
+server):
 
 | Check | Passes when |
 |---|---|
@@ -410,7 +414,8 @@ scenario with more than one client on streamed terrain, and the first with comba
 | `world-lines` | every peer's `[Terrain.World]` line shows the run's K (`run.json`'s `grid_k`, 8 for `none`), `slots=` K² plus `reserved=`, and one `reserved=` value on every peer |
 | `hits:<role>` (server, client 1, client 2) | the peer logged og-brawler's `[Machine.transition] id=<X> tick=<t> <state> -> HitFlinch (inbound hit, …)` for each duelist's sim id. That line comes from the attack machine (`DAttackMachineSimulation.h`), on the tick the hit routing (`BrawlerHitRoutingSystem.h`) delivered the inbound hit. The evidence also lists the `GuardFlinch` ticks and the attack starts. Skipped for a `--no-combat` run |
 | `guard` | one `[StaticStream.Guard]` line, the same on every peer, whose G equals the formula (§8) |
-| `horizon:<client>` (3) | as §8's `horizon`, per client |
+| `agreement:<client>` (3) | the server's hits and blocks (`-> HitFlinch (inbound hit` and `Attacking -> GuardFlinch (guard blocked)`) with a tick inside the client's stepped ticks equal the client's **final** transitions. A client logs a transition again each time it re-simulates the tick, so its final ones are those of the last pass of each tick. A pass of tick T starts at `[PredictionSimulation] tick=T` or `[Resim.Pre] tick=T`. A `kind=Stall` line repeats the current tick with the state already changed, so it starts no pass. The stepped ticks run from the client's first pass tick to its last. Gated only when no client stalled (as in `horizon`). Otherwise the check passes, reports the authority-only and client-only outcomes, and says "reported, not gated". Skipped for a `--no-combat` run |
+| `horizon:<client>` (3) | as §8's `horizon`, per client. On a **windowed** client (its `run.json` command has no `--headless`), a window that holds the client's own stall is printed and not gated. A stall is a log gap of 250 ms or more after `[OgBevy.Peer] session started`. Its window is the `[Terrain.Horizon]` window the gap ends in. A window above the configured lead with no stall still fails. Headless clients are unchanged |
 | `chunk-hashes:<client>` (3) | the coordinates the server and that client both added have one hash each |
 | `chunk-slots`, `streamed`, `rule-r-inserts`, `late`, `slot-collisions` | as in §8, over every peer |
 | `client-settles:<client>`, `no-fall-through:server/<client>`, `no-fall-through:<client>`, `grounded-height:server/<client>`, `grounded-height:<client>`, `drop:<client>` (6 per client) | §8's checks of the client's own brawler, on the server's trace and its own |
@@ -424,9 +429,13 @@ scenario with more than one client on streamed terrain, and the first with comba
 `notes.starts`), per client and sim id:
 - From `[Terrain.Registered] simId=X tick=t authorityTick=T_h age= budget=`: `age`, `budget`.
 - **`T_end`** is the `predictionTick` of the first `[Resim.Finish]` that follows, in log order, the id's first
-  `[Verbose][ResimProbe.Landing] id=X tick=t'` with `t' ≥ t` and `site` other than `Discarded`. `[Resim.Finish]` carries
-  no id, so "the next one in log order" is the attribution. It can only be late, so the check is conservative.
-  `lineage = T_end − t`. **Condition C:** `T_end − T_h ≤ budget`. A start with no such landing or finish fails.
+  `[Verbose][ResimProbe.Landing] id=X` line with `site` other than `Discarded` **logged after the id's
+  `[Terrain.Registered]` line**.
+  - A landing's tick is the authority snapshot's tick, which trails the prediction tick. So the start's own landing can
+    carry a tick below `t`, and log order, not the tick, makes it the start's landing (task 80; gate 21's review, F-1).
+  - `[Resim.Finish]` carries no id, so "the next one in log order" is the attribution. It can only be late, so the
+    check is conservative.
+  - `lineage = T_end − t`. **Condition C:** `T_end − T_h ≤ budget`. A start with no such landing or finish fails.
 - `waitedFrames` and `waitedSeconds` from `[Terrain.Start]`. The largest `waitedSeconds` of `[SimHost.ClientStart]` and
   the largest `waitedFrames` are reported per client, under `notes.waits`.
 - **Disagreeing landings:** the `[Verbose][DivergenceProbe.Correction] id=X … correct=0` lines with tick in
@@ -444,7 +453,8 @@ in one slot. There were no `[Terrain.Late]`, `[Terrain.SlotCollision]` or waitin
 `lineage` 3–5, and `T_end − T_h` 8–13 against a budget of 77. `waitedFrames` was 0–3, and the largest `waitedSeconds` of
 `[SimHost.ClientStart]` was 0.067. Each start had 1–2 disagreeing landings. Each duelist had 3 resims in 309 s
 (0.58 per minute), one per start, against task 12's 0.44. The late client had 3–6 resims in 30 s. Corrections ran at
-3586–3588 per minute.
+3586–3588 per minute. Task 80's checker (51 checks) gives 51 of 51 on each of the three runs. Every `agreement` check is
+gated, because no client stalled, and every one agrees.
 
 **REF** is og-brawler-bevy before task 76d (`git archive` of f8fd07a, built against the same `extern/`). It has no
 `--grid-k` and no `attack` or `guard`, so REF and CAND ran `--grid-k none --no-combat --bind 127.0.0.1`, interleaved REF,
@@ -471,8 +481,29 @@ for each start. CAND had 1 for every start.
 - **K = 8 at 300 m:** `--grid-k 8 --walk-seconds 300` FAILS `slot-collisions`: coordinates (467, 467) and (475, 467) share
   slot 27, and (467, 470) and (475, 470) slot 51. Relative to the anchor's chunk these are (−1, −1)/(7, −1) and
   (−1, 2)/(7, 2), task 77's geometry.
-- **The checker:** `test_duel_check.py` passes a synthetic clean run (48 of 48) at the anchor 0 and at `duel.ANCHOR`,
+- **Task 80's cases** (task 80's notes have the scripts and the logs). Each is a copy of a kept run with one doctored
+  client log:
+  - **`condition-c`:** `t20_final1`'s client 3, with the `[Resim.Finish]` that ends sim 1's start moved from 16 897 to
+    16 963 (`T_h` 16 885, budget 77), FAILS `condition-c:client3` with {1: (78, 77)}.
+  - **`horizon`, windowed:** gate 21's `rv21_duel_far_1` passes `horizon` on both duelists: each has 5 windows above the
+    configured lead, and every one holds a stall. With a stall-free window of client 1's raised to lead 7, it FAILS
+    `horizon:client1`. The same window with a 400 ms stall added passes, and the stall is printed.
+  - **`horizon`, headless:** the same run's client 3 (headless), given a 400 ms stall and lead 7 in one window, FAILS
+    `horizon:client3`.
+  - **`agreement`:** gate 21's `g21_duel_far_noshots_2` (no client stalled), with a hit of sim 2 at tick 1200 inserted on
+    client 1, FAILS `agreement:client1`. The same insertion in the stall run `rv21_duel_far_1` is reported, not failed.
+  - **Gate 21's `g21_duel_far_1`** prints its 8 capture stalls per duelist with their windows. It FAILS `horizon` only
+    on one stall-free lead-7 window per duelist (prediction ticks 6575 and 6673): a one-tick excursion after a server
+    hiccup, which gate 21's review recorded as the exception. The check is right to fail it.
+- **The checker:** `test_duel_check.py` passes a synthetic clean run (51 of 51) at the anchor 0 and at `duel.ANCHOR`,
   and poisons one clause per check. At `duel.ANCHOR`, a `[Terrain.Late]` at a start's chunk fails `late` and
   `late-near-starts`, and one two chunks further fails only `late`. Each of 13 mutants of `duel_check.py`, each turning
   one check into an always-pass or dropping one clause, makes the self-test fail. One of them drops the anchor term
   from `late-near-starts`, and only the anchored case catches it (task 20 rework 1).
+  - **Task 80** adds cases for the attribution, the windowed `horizon` and `agreement`. Against them, the pre-task
+    `duel_check.py` fails 11 tests, and each of 19 further mutants fails at least one. The mutants:
+    - the old attribution, the `T_h` rule, and Discarded landings taken;
+    - for `horizon`: never windowed, always windowed, no exclusion, every window excluded, stalls before the session
+      start, thresholds of 1 s and of 100 ms, and stalls assigned to the window before;
+    - for `agreement`: always passing, always gated, either side ignored, no stepped span, a `Stall` line starting a
+      pass, `[Resim.Pre]` starting none, and earlier passes kept.

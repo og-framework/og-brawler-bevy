@@ -27,8 +27,13 @@ FINISH = re.compile(r"\[Resim\.Finish\] predictionTick=(\d+)")
 CORRECTION = re.compile(r"\[Verbose\]\[DivergenceProbe\.Correction\] id=(\d+) tick=(\d+) class=\S+ correct=(\d+)")
 LATE = re.compile(r"\[Terrain\.Late\] coord=(-?\d+),(-?\d+) slot=(\d+) tick=(\d+) nearest=(-?[\d.]+)")
 SPAWNED = re.compile(r"\[OgBevy\.Brawler\] spawned sim_id=(\d+)")
+STEP = re.compile(r"\[PredictionSimulation\] tick=(\d+) kind=(\w+)")
+RESIM_STEP = re.compile(r"\[Resim\.Pre\] tick=(\d+)")
+WINDOW_TICK = re.compile(r" tick=(\d+)")
+SESSION_STARTED = "[OgBevy.Peer] session started"
 
 DISAGREE_WINDOW_TICKS = 120
+STALL_SECONDS = 0.25
 DEFAULT_GRID_K = 8
 MIN_WALK_EDGES = 3
 TASK12_RESIMS_PER_MINUTE = 0.44
@@ -49,10 +54,12 @@ def start_report(log):
             "x": float(match.group(6)), "y": float(match.group(7)), "z": float(match.group(8)),
             "waitedFrames": int(match.group(9)), "waitedSeconds": float(match.group(10))})
     registered = {}
-    for _, match in log.matching(REGISTERED):
-        registered.setdefault(int(match.group(1)), {
-            "tick": int(match.group(2)), "authorityTick": int(match.group(3)), "age": int(match.group(4)),
-            "budget": int(match.group(5))})
+    for index, line in enumerate(log.lines):
+        match = REGISTERED.search(line.text)
+        if match:
+            registered.setdefault(int(match.group(1)), {
+                "line": index, "tick": int(match.group(2)), "authorityTick": int(match.group(3)),
+                "age": int(match.group(4)), "budget": int(match.group(5))})
     events = []
     for index, line in enumerate(log.lines):
         landing = LANDING.search(line.text)
@@ -72,7 +79,7 @@ def start_report(log):
         end = None
         landed_at = None
         for position, (index, kind, landed_id, tick, site) in enumerate(events):
-            if kind == "landing" and landed_id == sim_id and tick >= reg["tick"] and site != "Discarded":
+            if kind == "landing" and landed_id == sim_id and index > reg["line"] and site != "Discarded":
                 landed_at = tick
                 end = next((later[3] for later in events[position + 1:] if later[1] == "finish"), None)
                 break
@@ -94,11 +101,79 @@ def start_report(log):
     return rows
 
 
+def stalls_of(log):
+    stalls = []
+    started = False
+    previous = None
+    for index, line in enumerate(log.lines):
+        if started and line.unix - previous >= STALL_SECONDS:
+            stalls.append((index, int(round((line.unix - previous) * 1000.0))))
+        previous = line.unix
+        started = started or SESSION_STARTED in line.text
+    return stalls
+
+
+def horizon_windows(log, stalls):
+    windows = []
+    opened = -1
+    for index, line in enumerate(log.lines):
+        match = terrain_check.HORIZON.search(line.text)
+        if match:
+            tick = WINDOW_TICK.search(line.text[match.end():])
+            windows.append((match, None if tick is None else int(tick.group(1)),
+                            [ms for end, ms in stalls if opened < end <= index]))
+            opened = index
+    return windows
+
+
+def outcome_of(text):
+    if "[Machine.transition]" not in text:
+        return None
+    for kind, pattern in (("hit", HIT), ("block", BLOCKED)):
+        match = pattern.search(text)
+        if match:
+            return kind, int(match.group(1)), int(match.group(2))
+    return None
+
+
+def authority_outcomes(log):
+    return {found for found in (outcome_of(line.text) for line in log.lines) if found is not None}
+
+
+def final_outcomes(log):
+    by_tick = {}
+    stepped = []
+    for line in log.lines:
+        text = line.text
+        tick = None
+        if "[PredictionSimulation]" in text:
+            match = STEP.search(text)
+            if match and match.group(2) != "Stall":
+                tick = int(match.group(1))
+        elif "[Resim.Pre]" in text:
+            match = RESIM_STEP.search(text)
+            tick = int(match.group(1)) if match else None
+        if tick is not None:
+            by_tick[tick] = set()
+            stepped.append(tick)
+            continue
+        found = outcome_of(text)
+        if found is not None:
+            by_tick.setdefault(found[2], set()).add(found)
+    final = set().union(*by_tick.values()) if by_tick else set()
+    return final, (min(stepped), max(stepped)) if stepped else None
+
+
+def outcome_text(outcomes):
+    return ["%s id=%d tick=%d" % found for found in sorted(outcomes, key=lambda found: (found[2], found[1], found[0]))]
+
+
 class DuelChecker:
     def __init__(self, run_dir):
         self.run_dir = Path(run_dir)
         self.results = []
         self.notes = {}
+        self.stall_cache = {}
         run_json = self.run_dir / "run.json"
         self.run = json.loads(run_json.read_text(encoding="utf-8")) if run_json.is_file() else {}
         self.logs = {role: check.Log(self.run_dir / ("%s.log" % role)) for role in duel.ROLES}
@@ -113,6 +188,51 @@ class DuelChecker:
     def own_of(self, role):
         found = self.logs[role].matching(terrain_check.OWN)
         return int(found[0][1].group(1)) if found else 0
+
+    def windowed(self, role):
+        command = self.run.get("roles", {}).get(role, {}).get("command")
+        return command is not None and "--headless" not in command
+
+    def stalls(self, role):
+        if role not in self.stall_cache:
+            self.stall_cache[role] = stalls_of(self.logs[role])
+        return self.stall_cache[role]
+
+    def horizon_check(self, role):
+        windows = horizon_windows(self.logs[role], self.stalls(role))
+        over = [(match, tick, held) for match, tick, held in windows
+                if int(match.group(1)) > int(match.group(3)) or int(match.group(2)) > int(match.group(4))]
+        if not self.windowed(role):
+            self.check("horizon:%s" % role, windows and not over, "%d windows; above the configured: %s" % (
+                len(windows), [match.group(0) for match, _, _ in over][:3]))
+            return
+        stall_windows = ["%d ms in the window to tick %s (lead %s)" % (ms, tick, match.group(1))
+                         for match, tick, held in windows for ms in held]
+        outside = ["%s tick=%s" % (match.group(0), tick) for match, tick, held in over if not held]
+        self.check("horizon:%s" % role, windows and not outside,
+                   "%d windows; windowed: %d stalls of %d ms or more after the session start, their windows not gated: "
+                   "%s; above the configured in a stall window %d, outside one: %s" % (
+                       len(windows), len(stall_windows), int(STALL_SECONDS * 1000), stall_windows,
+                       sum(1 for _, _, held in over if held), outside[:3]))
+        self.notes.setdefault("stall_windows", {})[role] = stall_windows
+
+    def agreement_checks(self):
+        stalled = {role: len(self.stalls(role)) for role in duel.CLIENTS}
+        gated = not any(stalled.values())
+        authority = authority_outcomes(self.logs["server"])
+        self.notes["agreement"] = {"gated": gated, "stalls": stalled, "authority": outcome_text(authority)}
+        for role in duel.CLIENTS:
+            final, span = final_outcomes(self.logs[role])
+            expected = {found for found in authority if span is not None and span[0] <= found[2] <= span[1]}
+            missing, extra = outcome_text(expected - final), outcome_text(final - authority)
+            ok = not gated or (span is not None and not missing and not extra)
+            self.check("agreement:%s" % role, ok,
+                       "%s; the authority's hits and blocks against this client's final transitions over its stepped "
+                       "ticks %s: authority only %s, client only %s" % (
+                           "gated (no client stalled)" if gated else
+                           "reported, not gated (stalls of %d ms or more per client %s)" % (
+                               int(STALL_SECONDS * 1000), stalled), span, missing, extra))
+            self.notes["agreement"][role] = {"span": span, "authority_only": missing, "client_only": extra}
 
     def world_checks(self):
         expected_k = self.run.get("grid_k", duel.GRID_K)
@@ -166,11 +286,7 @@ class DuelChecker:
         self.guard = guard
 
         for role in duel.CLIENTS:
-            horizons = self.logs[role].matching(terrain_check.HORIZON)
-            over = [m.group(0) for _, m in horizons
-                    if int(m.group(1)) > int(m.group(3)) or int(m.group(2)) > int(m.group(4))]
-            self.check("horizon:%s" % role, horizons and not over, "%d windows; above the configured: %s" % (
-                len(horizons), over[:3]))
+            self.horizon_check(role)
 
         hashes, slots, streamed, rule_r = {}, {}, {}, []
         for role in duel.ROLES:
@@ -334,6 +450,7 @@ class DuelChecker:
         self.world_checks()
         if self.run.get("combat", True):
             self.hit_checks(own)
+            self.agreement_checks()
         self.terrain_checks(own)
         self.late_join_check(own)
         self.start_checks()

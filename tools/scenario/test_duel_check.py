@@ -22,7 +22,15 @@ GUARD = ("[StaticStream.Guard] vMax=28.284 horizontal=20.000 vertical=20.000 tic
          "inputDelay=7 margin=4 remoteHorizon=13 guardTicks=56 bodyRadius=0.960 G=27.359 load=118.361 evict=182.361 "
          "target=64.000 evictDelayTicks=22")
 HORIZON = "[Terrain.Horizon] lead=4 inputDelay=6 configuredLead=6 configuredInputDelay=7 tick=%d"
+OVER = "[Terrain.Horizon] lead=7 inputDelay=6 configuredLead=6 configuredInputDelay=7 tick=%d"
+STARTED = "[OgBevy.Peer] session started"
+STEP = "[PredictionSimulation] tick=%d kind=%s advance=%s"
+PHANTOM = "[Machine.transition] id=2 tick=800 Idle -> HitFlinch (inbound hit, reaction=0 dwell=0.5000)"
+STALL = ("gap", 0.4)
+SHORT = ("gap", 0.2)
+FRAME = "[Test.Frame]"
 OWN = {"client1": 1, "client2": 2, "client3": 3}
+STEPPED = {"client1": (100, 3000), "client2": (100, 3000), "client3": (16000, 17000)}
 SLOT = {1: 0, 2: 1, 3: 2}
 SPEED = 4.0
 WALK_METRES = 265.0
@@ -95,6 +103,27 @@ def hit_lines():
             "[Machine.transition] id=1 tick=709 Idle -> HitFlinch (inbound hit, reaction=0 dwell=0.5000)"]
 
 
+def stepped(texts):
+    lines = []
+    for text in texts:
+        tick = int(text.split(" tick=")[1].split(" ")[0])
+        lines += [STEP % (tick, "Normal", "Normal"), text]
+    return lines
+
+
+def f1_start_lines(sim_id=3):
+    return ["[Terrain.Start] simId=%d authorityTick=17073 predictionTick=17077 ageAtGate=0 budget=%d x=1.000 y=2.000 "
+            "z=1.000 waitedFrames=0 waitedSeconds=0.000 applied=9 needed=9 posted=9" % (sim_id, BUDGET),
+            "[Verbose][ResimProbe.Landing] id=%d tick=17076 class=RemoteProxy site=Discarded" % sim_id,
+            "[Terrain.Registered] simId=%d tick=17081 authorityTick=17073 age=8 budget=%d" % (sim_id, BUDGET),
+            "[Verbose][ResimProbe.Landing] id=%d tick=17079 class=RemoteProxy site=Behind" % sim_id,
+            "[Verbose][DivergenceProbe.Correction] id=%d tick=17079 class=RemoteProxy correct=0" % sim_id,
+            "[Resim.Finish] predictionTick=17082",
+            "[Verbose][ResimProbe.Landing] id=%d tick=17082 class=RemoteProxy site=Behind" % sim_id,
+            "[Verbose][DivergenceProbe.Correction] id=%d tick=17082 class=RemoteProxy correct=1" % sim_id,
+            "[Verbose][ResimProbe.Landing] id=%d tick=17085 class=RemoteProxy site=Behind" % sim_id]
+
+
 def start_lines(ids=(1, 2, 3), registered=1000, finish=1004, site="Local"):
     lines = []
     for sim_id in ids:
@@ -117,8 +146,13 @@ def start_lines(ids=(1, 2, 3), registered=1000, finish=1004, site="Local"):
 def write_log(path, role, own, texts):
     lines = [line(EPOCH - 5.0, "standin", "[Standin.Start] role=%s" % role),
              line(EPOCH - 4.9, "standin", "[Standin.Ready] role=x port=1 own_sim_id=%d after=0.1s" % own)]
-    lines += [line(EPOCH + index * 0.001, "og_brawler::cpp", text) for index, text in enumerate(texts)]
-    lines.append(line(EPOCH + 900.0, "standin", "[Standin.End] exit=0"))
+    offset = 0.0
+    for index, text in enumerate(texts):
+        if isinstance(text, tuple):
+            offset += text[1]
+        else:
+            lines.append(line(EPOCH + offset + index * 0.001, "og_brawler::cpp", text))
+    lines.append(line(EPOCH + offset + len(texts) * 0.001, "standin", "[Standin.End] exit=0"))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -130,7 +164,14 @@ class Run:
         self.extra = {role: [] for role in duel.ROLES}
         self.hits = {role: hit_lines() for role in ("server",) + duel.DUELISTS}
         self.starts = {role: start_lines() for role in duel.CLIENTS}
+        self.horizons = {role: [HORIZON % tick for tick in range(300, 3000, 300)] for role in duel.CLIENTS}
+        self.windowed = set()
         self.combat = True
+
+    def command(self, role):
+        if role == "server":
+            return ["standin.exe", "--server"]
+        return ["standin.exe", "--client"] + ([] if role in self.windowed else ["--headless"])
 
     def write(self, run_dir):
         run_dir = Path(run_dir)
@@ -142,13 +183,15 @@ class Run:
         write_log(run_dir / "server.log", "server", 0, server + self.extra["server"])
         for role in duel.CLIENTS:
             own = OWN[role]
-            texts = [self.world[role], GUARD] + target_lines() + chunk_lines(self.anchor)
-            texts += [HORIZON % tick for tick in range(300, 3000, 300)]
-            texts += self.hits.get(role, []) + self.starts[role]
+            first, last = STEPPED[role]
+            texts = [STARTED, self.world[role], GUARD] + target_lines() + chunk_lines(self.anchor)
+            texts += [STEP % (first, "Normal", "HardResync")] + self.horizons[role]
+            texts += stepped(self.hits.get(role, [])) + self.starts[role]
             texts += trace_lines(own, walks.get(own, joiner), 1) + self.extra[role]
+            texts += [STEP % (last, "Normal", "Normal")]
             write_log(run_dir / ("%s.log" % role), role, own, texts)
         record = {"scenario": "duel", "epoch": EPOCH, "grid_k": 16, "combat": self.combat, "anchor": self.anchor,
-                  "roles": {role: {"exit_code": 0} for role in duel.ROLES}}
+                  "roles": {role: {"exit_code": 0, "command": self.command(role)} for role in duel.ROLES}}
         (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
 
 
@@ -171,13 +214,15 @@ class DuelCheckTest(unittest.TestCase):
     def test_the_clean_run_passes_every_check(self):
         results, checker = self.results(Run())
         self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
-        self.assertEqual(len(results), 48)
+        self.assertEqual(len(results), 51)
+        self.assertTrue(results["agreement:client3"][1].startswith("gated (no client stalled)"))
+        self.assertEqual(checker.notes["agreement"]["client3"]["span"], (16000, 17000))
 
     def test_the_clean_run_passes_every_check_at_the_duels_anchor(self):
         results, checker = self.results(Run(anchor=duel.ANCHOR))
         self.assertNotEqual(duel.ANCHOR[0], 0.0)
         self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
-        self.assertEqual(len(results), 48)
+        self.assertEqual(len(results), 51)
         row = checker.notes["starts"]["client3"]["1"]
         self.assertEqual((row["age"], row["lineage"], row["T_end_minus_T_h"]), (6, 4, 10))
         self.assertEqual((row["disagreed_after_registered"], row["first_landing"]), (1, 1001))
@@ -195,10 +240,10 @@ class DuelCheckTest(unittest.TestCase):
     def test_a_peer_that_never_sees_a_duelist_hit_fails_its_hit_check(self):
         run = Run()
         run.hits["client2"] = [text for text in hit_lines() if "id=1 tick=709" not in text]
-        self.assertEqual(self.failing(run), ["hits:client2"])
+        self.assertEqual(self.failing(run), ["agreement:client2", "hits:client2"])
         run = Run()
         run.hits["server"] = [text for text in hit_lines() if "HitFlinch" not in text]
-        self.assertEqual(self.failing(run), ["hits:server"])
+        self.assertEqual(self.failing(run), ["agreement:client1", "agreement:client2", "hits:server"])
         run.combat = False
         self.assertEqual(self.failing(run), [])
 
@@ -214,19 +259,26 @@ class DuelCheckTest(unittest.TestCase):
         run.starts["client2"] = start_lines(finish=1000 - 6 + BUDGET)
         self.assertEqual(self.failing(run), [])
 
-    def test_t_end_is_the_next_finish_after_the_first_undiscarded_landing_at_or_after_registration(self):
+    def report(self, texts):
+        write_log(self.dir / "one.log", "client", 1, texts)
+        import check
+        return duel_check.start_report(check.Log(self.dir / "one.log"))
+
+    def test_t_end_is_the_next_finish_after_the_first_undiscarded_landing_logged_after_registration(self):
         run = Run()
         run.starts["client1"] = start_lines(site="Discarded")
         self.assertEqual(self.failing(run), ["condition-c:client1"])
         texts = [
-            "[Resim.Finish] predictionTick=990",
+            "[Verbose][ResimProbe.Landing] id=7 tick=996 class=Brawler site=Local",
+            "[Resim.Finish] predictionTick=997",
             "[Terrain.Registered] simId=7 tick=1000 authorityTick=994 age=6 budget=77",
-            "[Verbose][ResimProbe.Landing] id=7 tick=999 class=Brawler site=Local",
-            "[Resim.Finish] predictionTick=1001",
-            "[Verbose][ResimProbe.Landing] id=7 tick=1002 class=Brawler site=Discarded",
+            "[Verbose][ResimProbe.Landing] id=7 tick=997 class=Brawler site=Discarded",
+            "[Resim.Finish] predictionTick=999",
+            "[Verbose][ResimProbe.Landing] id=8 tick=998 class=Brawler site=Local",
+            "[Resim.Finish] predictionTick=1000",
+            "[Verbose][ResimProbe.Landing] id=7 tick=999 class=Brawler site=Behind",
             "[Resim.Finish] predictionTick=1003",
-            "[Verbose][ResimProbe.Landing] id=7 tick=1004 class=Brawler site=Behind",
-            "[Verbose][ResimProbe.Landing] id=8 tick=1004 class=Brawler site=Local",
+            "[Verbose][ResimProbe.Landing] id=7 tick=1004 class=Brawler site=Local",
             "[Resim.Finish] predictionTick=1009",
             "[Verbose][DivergenceProbe.Correction] id=7 tick=999 class=Brawler correct=0",
             "[Verbose][DivergenceProbe.Correction] id=7 tick=1000 class=Brawler correct=0",
@@ -234,13 +286,94 @@ class DuelCheckTest(unittest.TestCase):
             "[Verbose][DivergenceProbe.Correction] id=7 tick=1120 class=Brawler correct=0",
             "[Verbose][DivergenceProbe.Correction] id=7 tick=1050 class=Brawler correct=1",
         ]
-        write_log(self.dir / "one.log", "client", 1, texts)
-        import check
-        rows = duel_check.start_report(check.Log(self.dir / "one.log"))
+        rows = self.report(texts)
         self.assertEqual((rows[7]["landing"], rows[7]["T_end"], rows[7]["lineage"], rows[7]["T_end_minus_T_h"]),
-                         (1004, 1009, 9, 15))
+                         (999, 1003, 3, 9))
         self.assertEqual(rows[7]["disagreed_after_registered"], 2)
-        self.assertEqual((rows[7]["first_landing"], rows[7]["disagreed_after_first_landing"]), (999, 2))
+        self.assertEqual((rows[7]["first_landing"], rows[7]["disagreed_after_first_landing"]), (996, 2))
+
+    def test_a_landing_below_the_registered_tick_logged_after_it_ends_the_start(self):
+        rows = self.report(f1_start_lines())
+        self.assertEqual((rows[3]["tick"], rows[3]["authorityTick"], rows[3]["landing"], rows[3]["T_end"]),
+                         (17081, 17073, 17079, 17082))
+        self.assertEqual((rows[3]["lineage"], rows[3]["T_end_minus_T_h"]), (1, 9))
+        run = Run()
+        run.starts["client1"] = start_lines(ids=(1, 2)) + f1_start_lines()
+        results, checker = self.results(run)
+        self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
+        self.assertEqual(checker.notes["starts"]["client1"]["3"]["T_end_minus_T_h"], 9)
+
+    def test_a_windowed_clients_excursion_in_a_window_holding_its_own_stall_is_printed_not_failed(self):
+        run = Run()
+        run.windowed = {"client1", "client2"}
+        run.horizons["client1"] = [HORIZON % 300, STALL, HORIZON % 600, STALL, FRAME, STALL, OVER % 900,
+                                   HORIZON % 1200]
+        results, checker = self.results(run)
+        self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
+        detail = results["horizon:client1"][1]
+        self.assertIn("3 stalls of 250 ms or more", detail)
+        self.assertIn("in the window to tick 600 (lead 4)", detail)
+        self.assertIn("in the window to tick 900 (lead 7)", detail)
+        self.assertIn("in a stall window 1, outside one: []", detail)
+        self.assertEqual(len(checker.notes["stall_windows"]["client1"]), 3)
+        self.assertTrue(results["agreement:client1"][1].startswith("reported, not gated"))
+
+    def test_an_excursion_in_a_stall_free_window_still_fails_a_windowed_client(self):
+        for horizons in ([HORIZON % 300, STALL, HORIZON % 600, OVER % 900], [OVER % 300, HORIZON % 600],
+                         [HORIZON % 300, SHORT, OVER % 600]):
+            run = Run()
+            run.windowed = {"client1"}
+            run.horizons["client1"] = horizons
+            results, _ = self.results(run)
+            self.assertEqual(sorted(name for name, (ok, _) in results.items() if not ok), ["horizon:client1"],
+                             horizons)
+            self.assertIn("outside one: ['[Terrain.Horizon] lead=7", results["horizon:client1"][1])
+
+    def test_a_headless_clients_excursion_inside_its_own_stall_window_still_fails(self):
+        run = Run()
+        run.windowed = {"client1", "client2"}
+        run.horizons["client3"] = [HORIZON % 300, STALL, OVER % 600]
+        results, _ = self.results(run)
+        self.assertEqual(sorted(name for name, (ok, _) in results.items() if not ok), ["horizon:client3"])
+        self.assertEqual(results["horizon:client3"][1], "2 windows; above the configured: ['%s']" % (
+            OVER % 600).rsplit(" tick=", 1)[0])
+        run.windowed = {"client3"}
+        self.assertEqual(self.failing(run), [])
+
+    def test_a_phantom_hit_on_a_client_fails_agreement_only_when_no_client_stalled(self):
+        run = Run()
+        run.extra["client1"] = [STEP % (800, "Normal", "Normal"), PHANTOM]
+        self.assertEqual(self.failing(run), ["agreement:client1"])
+        results, checker = self.results(run)
+        self.assertIn("client only ['hit id=2 tick=800']", results["agreement:client1"][1])
+        run.extra["client2"] = [STALL, FRAME]
+        results, checker = self.results(run)
+        self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
+        self.assertIn("reported, not gated (stalls of 250 ms or more per client {'client1': 0, 'client2': 1, "
+                      "'client3': 0})", results["agreement:client1"][1])
+        self.assertEqual(checker.notes["agreement"]["client1"]["client_only"], ["hit id=2 tick=800"])
+
+    def test_a_missing_block_on_a_client_fails_agreement(self):
+        run = Run()
+        run.hits["client2"] = [text for text in hit_lines() if "GuardFlinch" not in text]
+        results, _ = self.results(run)
+        self.assertEqual(sorted(name for name, (ok, _) in results.items() if not ok), ["agreement:client2"])
+        self.assertIn("authority only ['block id=1 tick=549'], client only []", results["agreement:client2"][1])
+
+    def test_agreement_reads_the_final_pass_of_each_tick(self):
+        run = Run()
+        run.extra["client1"] = [STEP % (800, "Normal", "Normal"), PHANTOM, "[Resim.Pre] tick=800",
+                                STEP % (409, "Stall", "Stall"), STEP % (801, "Stall", "Stall")]
+        self.assertEqual(self.failing(run), [])
+        run.extra["client1"] = [STEP % (800, "Normal", "Normal"), "[Resim.Pre] tick=800", PHANTOM]
+        self.assertEqual(self.failing(run), ["agreement:client1"])
+        run.extra["client1"] = ["[Resim.Pre] tick=409"]
+        self.assertEqual(self.failing(run), ["agreement:client1"])
+        run.extra["client1"] = [STEP % (409, "Skip", "Skip")]
+        self.assertEqual(self.failing(run), ["agreement:client1"])
+        run.extra["client1"] = []
+        run.combat = False
+        self.assertEqual(len(self.results(run)[0]), 45)
 
     def test_one_waiting_line_fails_the_run(self):
         run = Run()
