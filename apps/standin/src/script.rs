@@ -22,6 +22,7 @@ pub enum KeyName {
     Digit(u8),
     Tab,
     End,
+    H,
 }
 
 impl KeyName {
@@ -34,6 +35,7 @@ impl KeyName {
             "LeftShift" => KeyName::LeftShift,
             "Tab" => KeyName::Tab,
             "End" => KeyName::End,
+            "H" => KeyName::H,
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 KeyName::Digit(digit.as_bytes()[0] - b'0')
             }
@@ -49,6 +51,7 @@ pub enum PadButton {
     RightTrigger2,
     LeftTrigger,
     North,
+    View,
     DPadUp,
     DPadDown,
     DPadLeft,
@@ -62,6 +65,7 @@ impl PadButton {
             "RightTrigger2" => PadButton::RightTrigger2,
             "LeftTrigger" => PadButton::LeftTrigger,
             "North" => PadButton::North,
+            "View" => PadButton::View,
             "DPadUp" => PadButton::DPadUp,
             "DPadDown" => PadButton::DPadDown,
             "DPadLeft" => PadButton::DPadLeft,
@@ -499,6 +503,28 @@ mod tests {
         assert!(script.has_device_steps());
         assert!(commands.iter().all(|command| input_of(*command).is_none()));
         assert!(!Script::parse("0 move 1 0\n").unwrap().has_device_steps());
+    }
+
+    #[test]
+    fn the_legend_toggles_h_and_the_pads_view_button_parse_as_device_commands() {
+        let script = Script::parse("0 key H down\n1 pad 0 button View up\n").unwrap();
+        let commands: Vec<Command> = script.steps().iter().map(|step| step.command).collect();
+        assert_eq!(
+            commands,
+            [
+                Command::Key {
+                    key: KeyName::H,
+                    down: true
+                },
+                Command::Pad {
+                    pad: 0,
+                    action: PadAction::Button {
+                        button: PadButton::View,
+                        down: false
+                    }
+                },
+            ]
+        );
     }
 
     #[test]

@@ -13,7 +13,11 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::time::TimeSystems;
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::winit::{UpdateMode, WinitSettings};
-use bevy_og_brawler::{BrawlerRenderPlugin, BrawlerVizPlugin, HostCameraLend, PeerStatus};
+use bevy_egui::EguiPlugin;
+use bevy_og_brawler::{
+    BrawlerHudPlugin, BrawlerHudSettings, BrawlerRenderPlugin, BrawlerVizPlugin, HostCameraLend,
+    PeerStatus,
+};
 
 use crate::args::{CapAt, RenderOptions};
 use crate::script::tick_at;
@@ -51,6 +55,7 @@ pub(crate) fn install(
     role: &str,
     screenshot_at: &[u32],
     render: &RenderOptions,
+    devices: bool,
 ) {
     let dir = PathBuf::from("runs").join(tag).join("screenshots");
     if let Err(error) = fs::create_dir_all(&dir) {
@@ -85,7 +90,12 @@ pub(crate) fn install(
     } else {
         app.add_plugins(plugins.disable::<PipelinedRenderingPlugin>());
     }
-    app.add_plugins((BrawlerRenderPlugin, BrawlerVizPlugin))
+    let mut hud = BrawlerHudSettings::default();
+    hud.settings.coop_hint = devices;
+    log::info!(target: LOG_TARGET, "[Standin.Hud] coop_hint={}", u8::from(devices));
+    app.add_plugins((EguiPlugin::default(), BrawlerHudPlugin))
+        .insert_resource(hud)
+        .add_plugins((BrawlerRenderPlugin, BrawlerVizPlugin))
         .insert_resource(ClearColor(Color::srgb_u8(r, g, b)))
         .insert_resource(GlobalAmbientLight {
             color: Color::WHITE,

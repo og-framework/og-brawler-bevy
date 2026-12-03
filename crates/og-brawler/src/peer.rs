@@ -13,6 +13,7 @@ use static_assertions::assert_not_impl_any;
 use crate::config::PeerConfig;
 use crate::draw_list::DrawList;
 use crate::error::{Error, Result, check};
+use crate::hud::{HudList, HudMeasure, HudSettings, empty_raw_list, finish_build, with_measure};
 use crate::log_sink::{drain_log, try_drain};
 use crate::present::{CameraSettings, CameraView, PoseFrame};
 use crate::ready;
@@ -213,6 +214,20 @@ impl Peer {
             sys::ogb_peer_camera(self.raw.as_ptr(), u32::from(local_index), aspect, &mut raw)
         })?;
         Ok(CameraView::from_raw(&raw))
+    }
+
+    /// This frame's HUD at `settings`, measured by `measure`, read in place until the next call.
+    pub fn hud<M: HudMeasure + ?Sized>(
+        &mut self,
+        settings: &HudSettings,
+        measure: &mut M,
+    ) -> Result<HudList<'_>> {
+        let raw_settings = settings.to_raw();
+        let mut list = empty_raw_list();
+        let (status, panicked) = with_measure(measure, |raw_measure| unsafe {
+            sys::ogb_peer_hud(self.raw.as_ptr(), &raw_settings, raw_measure, &mut list)
+        });
+        finish_build(status, panicked, &list)
     }
 
     /// The simulation frame's anchor in the world, f64 metres.

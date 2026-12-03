@@ -4,6 +4,7 @@
 mod config;
 mod draw_list;
 mod error;
+mod hud;
 mod log_sink;
 mod peer;
 mod present;
@@ -18,6 +19,11 @@ pub use draw_list::{
     VizSphere, VizVertex,
 };
 pub use error::{Error, Result};
+pub use hud::{
+    ControlsHud, HUD_SMALL_FONT, Hud, HudColor, HudCommand, HudCommandKind, HudDraw, HudHash,
+    HudLine, HudList, HudMeasure, HudRect, HudRow, HudSettings, HudString, HudText, MatchHud,
+    ScoreboardHud, hud_string,
+};
 pub use log_sink::{LOG_CHANNEL_CAPACITY, LOG_TARGET, drain_log, log_lines_dropped};
 pub use peer::Peer;
 pub use present::{

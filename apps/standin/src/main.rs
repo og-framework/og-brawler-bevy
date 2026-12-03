@@ -551,6 +551,7 @@ fn main() -> ExitCode {
             &args.role,
             &args.screenshot_at,
             &args.render,
+            args.devices,
         );
     } else {
         app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(FRAME)));

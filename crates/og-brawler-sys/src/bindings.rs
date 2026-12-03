@@ -15,6 +15,11 @@ pub struct ogb_peer {
     _unused: [u8; 0],
 }
 #[repr(C)]
+#[derive(Debug)]
+pub struct ogb_hud {
+    _unused: [u8; 0],
+}
+#[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ogb_peer_config {
     pub struct_size: u32,
@@ -418,6 +423,131 @@ pub struct ogb_local_player {
     pub last_refusal: u32,
     pub refusal_serial: u32,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ogb_text_measure {
+    pub ctx: *mut ::core::ffi::c_void,
+    pub measure: ::core::option::Option<
+        unsafe extern "C" fn(
+            ctx: *mut ::core::ffi::c_void,
+            text: *const ::core::ffi::c_char,
+            len: u32,
+            font: u32,
+            scale: f32,
+            out: *mut f32,
+        ),
+    >,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_command {
+    pub kind: u8,
+    pub reserved0: [u8; 3usize],
+    pub index: u32,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub color: ogb_hud_color,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_line {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    pub thickness: f32,
+    pub color: ogb_hud_color,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_text {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub color: ogb_hud_color,
+    pub font: u32,
+    pub text_offset: u32,
+    pub text_length: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ogb_hud_list {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub commands: *const ogb_hud_command,
+    pub rects: *const ogb_hud_rect,
+    pub lines: *const ogb_hud_line,
+    pub texts: *const ogb_hud_text,
+    pub text_bytes: *const ::core::ffi::c_char,
+    pub command_count: u32,
+    pub rect_count: u32,
+    pub line_count: u32,
+    pub text_count: u32,
+    pub text_byte_count: u32,
+    pub measure_calls: u32,
+    pub hash: u64,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_row {
+    pub sim_id: u32,
+    pub score: u32,
+    pub ticks_until_respawn: u32,
+    pub is_dead: u8,
+    pub reserved0: [u8; 3usize],
+    pub swatch: [f32; 3usize],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ogb_match_hud {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub flags: u32,
+    pub scheme: u32,
+    pub camera_mode: u32,
+    pub canvas_width: f32,
+    pub canvas_height: f32,
+    pub join_screen_scale: f32,
+    pub scoreboard_scale: f32,
+    pub scoreboard_background_alpha: f32,
+    pub controls_scale: f32,
+    pub controls_background_alpha: f32,
+    pub rows: *const ogb_hud_row,
+    pub row_element_size: u32,
+    pub row_count: u32,
+    pub notice: *const ::core::ffi::c_char,
+    pub notice_length: u32,
+    pub hint_length: u32,
+    pub hint: *const ::core::ffi::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_hud_settings {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub flags: u32,
+    pub canvas_width: f32,
+    pub canvas_height: f32,
+    pub join_screen_scale: f32,
+    pub scoreboard_scale: f32,
+    pub scoreboard_background_alpha: f32,
+    pub controls_scale: f32,
+    pub controls_background_alpha: f32,
+}
 pub const OGB_ABI_VERSION: u32 = 0;
 pub const OGB_MAX_SPAWN_POINTS: u32 = 8;
 pub const OGB_MAX_LOCAL_PLAYERS: u32 = 4;
@@ -519,6 +649,20 @@ pub const OGB_SCHEME_CAMERA_RELATIVE: u32 = 1;
 pub const OGB_SCHEME_AIM_RELATIVE: u32 = 2;
 pub const OGB_SCHEME_MOVE_RELATIVE_AIM: u32 = 3;
 pub const OGB_SCHEME_AIM_RELATIVE_SWAPPED: u32 = 4;
+pub const OGB_HUD_COMMAND_RECT: u32 = 1;
+pub const OGB_HUD_COMMAND_LINE: u32 = 2;
+pub const OGB_HUD_COMMAND_TEXT: u32 = 3;
+pub const OGB_HUD_SMALL_FONT: u32 = 0;
+pub const OGB_HUD_SCOREBOARD: u32 = 1;
+pub const OGB_HUD_CONTROLS: u32 = 2;
+pub const OGB_HUD_NOTICE: u32 = 4;
+pub const OGB_HUD_COOP_HINT: u32 = 8;
+pub const OGB_HUD_LEGEND_OPEN: u32 = 16;
+pub const OGB_HUD_CAMERA_LOOK_ON: u32 = 32;
+pub const OGB_HUD_LEGACY_STICK_SWAP: u32 = 64;
+pub const OGB_HUD_STRING_LOCAL_PLAYER_LIMIT: u32 = 1;
+pub const OGB_HUD_STRING_SESSION_FULL: u32 = 2;
+pub const OGB_HUD_STRING_LOCAL_COOP_HINT: u32 = 3;
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
@@ -1221,6 +1365,193 @@ const _: () = {
     ["Offset of field: ogb_local_player::refusal_serial"]
         [::core::mem::offset_of!(ogb_local_player, refusal_serial) - 12usize];
 };
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_text_measure"][::core::mem::size_of::<ogb_text_measure>() - 16usize];
+    ["Alignment of ogb_text_measure"][::core::mem::align_of::<ogb_text_measure>() - 8usize];
+    ["Offset of field: ogb_text_measure::ctx"]
+        [::core::mem::offset_of!(ogb_text_measure, ctx) - 0usize];
+    ["Offset of field: ogb_text_measure::measure"]
+        [::core::mem::offset_of!(ogb_text_measure, measure) - 8usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_color"][::core::mem::size_of::<ogb_hud_color>() - 16usize];
+    ["Alignment of ogb_hud_color"][::core::mem::align_of::<ogb_hud_color>() - 4usize];
+    ["Offset of field: ogb_hud_color::r"][::core::mem::offset_of!(ogb_hud_color, r) - 0usize];
+    ["Offset of field: ogb_hud_color::g"][::core::mem::offset_of!(ogb_hud_color, g) - 4usize];
+    ["Offset of field: ogb_hud_color::b"][::core::mem::offset_of!(ogb_hud_color, b) - 8usize];
+    ["Offset of field: ogb_hud_color::a"][::core::mem::offset_of!(ogb_hud_color, a) - 12usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_command"][::core::mem::size_of::<ogb_hud_command>() - 8usize];
+    ["Alignment of ogb_hud_command"][::core::mem::align_of::<ogb_hud_command>() - 4usize];
+    ["Offset of field: ogb_hud_command::kind"]
+        [::core::mem::offset_of!(ogb_hud_command, kind) - 0usize];
+    ["Offset of field: ogb_hud_command::reserved0"]
+        [::core::mem::offset_of!(ogb_hud_command, reserved0) - 1usize];
+    ["Offset of field: ogb_hud_command::index"]
+        [::core::mem::offset_of!(ogb_hud_command, index) - 4usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_rect"][::core::mem::size_of::<ogb_hud_rect>() - 32usize];
+    ["Alignment of ogb_hud_rect"][::core::mem::align_of::<ogb_hud_rect>() - 4usize];
+    ["Offset of field: ogb_hud_rect::x"][::core::mem::offset_of!(ogb_hud_rect, x) - 0usize];
+    ["Offset of field: ogb_hud_rect::y"][::core::mem::offset_of!(ogb_hud_rect, y) - 4usize];
+    ["Offset of field: ogb_hud_rect::width"][::core::mem::offset_of!(ogb_hud_rect, width) - 8usize];
+    ["Offset of field: ogb_hud_rect::height"]
+        [::core::mem::offset_of!(ogb_hud_rect, height) - 12usize];
+    ["Offset of field: ogb_hud_rect::color"]
+        [::core::mem::offset_of!(ogb_hud_rect, color) - 16usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_line"][::core::mem::size_of::<ogb_hud_line>() - 36usize];
+    ["Alignment of ogb_hud_line"][::core::mem::align_of::<ogb_hud_line>() - 4usize];
+    ["Offset of field: ogb_hud_line::start_x"]
+        [::core::mem::offset_of!(ogb_hud_line, start_x) - 0usize];
+    ["Offset of field: ogb_hud_line::start_y"]
+        [::core::mem::offset_of!(ogb_hud_line, start_y) - 4usize];
+    ["Offset of field: ogb_hud_line::end_x"][::core::mem::offset_of!(ogb_hud_line, end_x) - 8usize];
+    ["Offset of field: ogb_hud_line::end_y"]
+        [::core::mem::offset_of!(ogb_hud_line, end_y) - 12usize];
+    ["Offset of field: ogb_hud_line::thickness"]
+        [::core::mem::offset_of!(ogb_hud_line, thickness) - 16usize];
+    ["Offset of field: ogb_hud_line::color"]
+        [::core::mem::offset_of!(ogb_hud_line, color) - 20usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_text"][::core::mem::size_of::<ogb_hud_text>() - 40usize];
+    ["Alignment of ogb_hud_text"][::core::mem::align_of::<ogb_hud_text>() - 4usize];
+    ["Offset of field: ogb_hud_text::x"][::core::mem::offset_of!(ogb_hud_text, x) - 0usize];
+    ["Offset of field: ogb_hud_text::y"][::core::mem::offset_of!(ogb_hud_text, y) - 4usize];
+    ["Offset of field: ogb_hud_text::scale"][::core::mem::offset_of!(ogb_hud_text, scale) - 8usize];
+    ["Offset of field: ogb_hud_text::color"]
+        [::core::mem::offset_of!(ogb_hud_text, color) - 12usize];
+    ["Offset of field: ogb_hud_text::font"][::core::mem::offset_of!(ogb_hud_text, font) - 28usize];
+    ["Offset of field: ogb_hud_text::text_offset"]
+        [::core::mem::offset_of!(ogb_hud_text, text_offset) - 32usize];
+    ["Offset of field: ogb_hud_text::text_length"]
+        [::core::mem::offset_of!(ogb_hud_text, text_length) - 36usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_list"][::core::mem::size_of::<ogb_hud_list>() - 80usize];
+    ["Alignment of ogb_hud_list"][::core::mem::align_of::<ogb_hud_list>() - 8usize];
+    ["Offset of field: ogb_hud_list::struct_size"]
+        [::core::mem::offset_of!(ogb_hud_list, struct_size) - 0usize];
+    ["Offset of field: ogb_hud_list::abi_version"]
+        [::core::mem::offset_of!(ogb_hud_list, abi_version) - 4usize];
+    ["Offset of field: ogb_hud_list::commands"]
+        [::core::mem::offset_of!(ogb_hud_list, commands) - 8usize];
+    ["Offset of field: ogb_hud_list::rects"]
+        [::core::mem::offset_of!(ogb_hud_list, rects) - 16usize];
+    ["Offset of field: ogb_hud_list::lines"]
+        [::core::mem::offset_of!(ogb_hud_list, lines) - 24usize];
+    ["Offset of field: ogb_hud_list::texts"]
+        [::core::mem::offset_of!(ogb_hud_list, texts) - 32usize];
+    ["Offset of field: ogb_hud_list::text_bytes"]
+        [::core::mem::offset_of!(ogb_hud_list, text_bytes) - 40usize];
+    ["Offset of field: ogb_hud_list::command_count"]
+        [::core::mem::offset_of!(ogb_hud_list, command_count) - 48usize];
+    ["Offset of field: ogb_hud_list::rect_count"]
+        [::core::mem::offset_of!(ogb_hud_list, rect_count) - 52usize];
+    ["Offset of field: ogb_hud_list::line_count"]
+        [::core::mem::offset_of!(ogb_hud_list, line_count) - 56usize];
+    ["Offset of field: ogb_hud_list::text_count"]
+        [::core::mem::offset_of!(ogb_hud_list, text_count) - 60usize];
+    ["Offset of field: ogb_hud_list::text_byte_count"]
+        [::core::mem::offset_of!(ogb_hud_list, text_byte_count) - 64usize];
+    ["Offset of field: ogb_hud_list::measure_calls"]
+        [::core::mem::offset_of!(ogb_hud_list, measure_calls) - 68usize];
+    ["Offset of field: ogb_hud_list::hash"][::core::mem::offset_of!(ogb_hud_list, hash) - 72usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_row"][::core::mem::size_of::<ogb_hud_row>() - 28usize];
+    ["Alignment of ogb_hud_row"][::core::mem::align_of::<ogb_hud_row>() - 4usize];
+    ["Offset of field: ogb_hud_row::sim_id"][::core::mem::offset_of!(ogb_hud_row, sim_id) - 0usize];
+    ["Offset of field: ogb_hud_row::score"][::core::mem::offset_of!(ogb_hud_row, score) - 4usize];
+    ["Offset of field: ogb_hud_row::ticks_until_respawn"]
+        [::core::mem::offset_of!(ogb_hud_row, ticks_until_respawn) - 8usize];
+    ["Offset of field: ogb_hud_row::is_dead"]
+        [::core::mem::offset_of!(ogb_hud_row, is_dead) - 12usize];
+    ["Offset of field: ogb_hud_row::reserved0"]
+        [::core::mem::offset_of!(ogb_hud_row, reserved0) - 13usize];
+    ["Offset of field: ogb_hud_row::swatch"]
+        [::core::mem::offset_of!(ogb_hud_row, swatch) - 16usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_match_hud"][::core::mem::size_of::<ogb_match_hud>() - 88usize];
+    ["Alignment of ogb_match_hud"][::core::mem::align_of::<ogb_match_hud>() - 8usize];
+    ["Offset of field: ogb_match_hud::struct_size"]
+        [::core::mem::offset_of!(ogb_match_hud, struct_size) - 0usize];
+    ["Offset of field: ogb_match_hud::abi_version"]
+        [::core::mem::offset_of!(ogb_match_hud, abi_version) - 4usize];
+    ["Offset of field: ogb_match_hud::flags"]
+        [::core::mem::offset_of!(ogb_match_hud, flags) - 8usize];
+    ["Offset of field: ogb_match_hud::scheme"]
+        [::core::mem::offset_of!(ogb_match_hud, scheme) - 12usize];
+    ["Offset of field: ogb_match_hud::camera_mode"]
+        [::core::mem::offset_of!(ogb_match_hud, camera_mode) - 16usize];
+    ["Offset of field: ogb_match_hud::canvas_width"]
+        [::core::mem::offset_of!(ogb_match_hud, canvas_width) - 20usize];
+    ["Offset of field: ogb_match_hud::canvas_height"]
+        [::core::mem::offset_of!(ogb_match_hud, canvas_height) - 24usize];
+    ["Offset of field: ogb_match_hud::join_screen_scale"]
+        [::core::mem::offset_of!(ogb_match_hud, join_screen_scale) - 28usize];
+    ["Offset of field: ogb_match_hud::scoreboard_scale"]
+        [::core::mem::offset_of!(ogb_match_hud, scoreboard_scale) - 32usize];
+    ["Offset of field: ogb_match_hud::scoreboard_background_alpha"]
+        [::core::mem::offset_of!(ogb_match_hud, scoreboard_background_alpha) - 36usize];
+    ["Offset of field: ogb_match_hud::controls_scale"]
+        [::core::mem::offset_of!(ogb_match_hud, controls_scale) - 40usize];
+    ["Offset of field: ogb_match_hud::controls_background_alpha"]
+        [::core::mem::offset_of!(ogb_match_hud, controls_background_alpha) - 44usize];
+    ["Offset of field: ogb_match_hud::rows"]
+        [::core::mem::offset_of!(ogb_match_hud, rows) - 48usize];
+    ["Offset of field: ogb_match_hud::row_element_size"]
+        [::core::mem::offset_of!(ogb_match_hud, row_element_size) - 56usize];
+    ["Offset of field: ogb_match_hud::row_count"]
+        [::core::mem::offset_of!(ogb_match_hud, row_count) - 60usize];
+    ["Offset of field: ogb_match_hud::notice"]
+        [::core::mem::offset_of!(ogb_match_hud, notice) - 64usize];
+    ["Offset of field: ogb_match_hud::notice_length"]
+        [::core::mem::offset_of!(ogb_match_hud, notice_length) - 72usize];
+    ["Offset of field: ogb_match_hud::hint_length"]
+        [::core::mem::offset_of!(ogb_match_hud, hint_length) - 76usize];
+    ["Offset of field: ogb_match_hud::hint"]
+        [::core::mem::offset_of!(ogb_match_hud, hint) - 80usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_hud_settings"][::core::mem::size_of::<ogb_hud_settings>() - 40usize];
+    ["Alignment of ogb_hud_settings"][::core::mem::align_of::<ogb_hud_settings>() - 4usize];
+    ["Offset of field: ogb_hud_settings::struct_size"]
+        [::core::mem::offset_of!(ogb_hud_settings, struct_size) - 0usize];
+    ["Offset of field: ogb_hud_settings::abi_version"]
+        [::core::mem::offset_of!(ogb_hud_settings, abi_version) - 4usize];
+    ["Offset of field: ogb_hud_settings::flags"]
+        [::core::mem::offset_of!(ogb_hud_settings, flags) - 8usize];
+    ["Offset of field: ogb_hud_settings::canvas_width"]
+        [::core::mem::offset_of!(ogb_hud_settings, canvas_width) - 12usize];
+    ["Offset of field: ogb_hud_settings::canvas_height"]
+        [::core::mem::offset_of!(ogb_hud_settings, canvas_height) - 16usize];
+    ["Offset of field: ogb_hud_settings::join_screen_scale"]
+        [::core::mem::offset_of!(ogb_hud_settings, join_screen_scale) - 20usize];
+    ["Offset of field: ogb_hud_settings::scoreboard_scale"]
+        [::core::mem::offset_of!(ogb_hud_settings, scoreboard_scale) - 24usize];
+    ["Offset of field: ogb_hud_settings::scoreboard_background_alpha"]
+        [::core::mem::offset_of!(ogb_hud_settings, scoreboard_background_alpha) - 28usize];
+    ["Offset of field: ogb_hud_settings::controls_scale"]
+        [::core::mem::offset_of!(ogb_hud_settings, controls_scale) - 32usize];
+    ["Offset of field: ogb_hud_settings::controls_background_alpha"]
+        [::core::mem::offset_of!(ogb_hud_settings, controls_background_alpha) - 36usize];
+};
 impl Default for ogb_present {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -1258,6 +1589,33 @@ impl Default for ogb_world_offer {
     }
 }
 impl Default for ogb_world_released {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_text_measure {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_hud_list {
+    fn default() -> Self {
+        let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::core::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+impl Default for ogb_match_hud {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
         unsafe {
@@ -1373,5 +1731,26 @@ unsafe extern "C" {
         local_index: u32,
         aspect: f32,
         out_view: *mut ogb_camera_view,
+    ) -> ogb_status;
+    pub fn ogb_hud_create(out_hud: *mut *mut ogb_hud) -> ogb_status;
+    pub fn ogb_hud_destroy(hud: *mut ogb_hud) -> ogb_status;
+    pub fn ogb_match_hud_init(state: *mut ogb_match_hud) -> ogb_status;
+    pub fn ogb_hud_settings_init(settings: *mut ogb_hud_settings) -> ogb_status;
+    pub fn ogb_hud_string(
+        which: u32,
+        out_text: *mut *const ::core::ffi::c_char,
+        out_length: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_hud_build(
+        hud: *mut ogb_hud,
+        state: *const ogb_match_hud,
+        measure: *const ogb_text_measure,
+        out_list: *mut ogb_hud_list,
+    ) -> ogb_status;
+    pub fn ogb_peer_hud(
+        peer: *mut ogb_peer,
+        settings: *const ogb_hud_settings,
+        measure: *const ogb_text_measure,
+        out_list: *mut ogb_hud_list,
     ) -> ogb_status;
 }

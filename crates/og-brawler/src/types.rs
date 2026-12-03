@@ -335,7 +335,7 @@ pub enum MovementScheme {
 }
 
 impl MovementScheme {
-    const fn to_raw(self) -> u32 {
+    pub(crate) const fn to_raw(self) -> u32 {
         match self {
             MovementScheme::CameraRelative => sys::OGB_SCHEME_CAMERA_RELATIVE,
             MovementScheme::AimRelative => sys::OGB_SCHEME_AIM_RELATIVE,

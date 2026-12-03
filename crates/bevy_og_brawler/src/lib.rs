@@ -4,6 +4,7 @@
 mod camera;
 mod camera_lend;
 mod controls;
+mod hud;
 mod render;
 mod terrain;
 mod viz;
@@ -16,8 +17,13 @@ pub use camera_lend::{
 pub use controls::{
     ATTACK_BUTTONS, BLOCK_LOOK_KEY, DPAD_BUTTONS, DeviceControlsPlugin, DeviceFrame,
     GAMEPAD_ATTACK_BUTTONS, GAMEPAD_BLOCK_LOOK_BUTTON, GAMEPAD_HOLD_GUARD_BUTTON,
-    GamepadConnectionOrder, GamepadDevices, HOLD_GUARD_KEY, LOCAL_COOP_KEY_TABLE, LocalCoopKeys,
-    MOUSE_AIM_PROJECTION, MOVE_KEYS, MouseAimProjection, PrimaryDevices, SCHEME_KEYS,
+    GAMEPAD_LEGEND_BUTTON, GamepadConnectionOrder, GamepadDevices, HOLD_GUARD_KEY, LEGEND_KEY,
+    LOCAL_COOP_KEY_TABLE, LocalCoopKeys, MOUSE_AIM_PROJECTION, MOVE_KEYS, MouseAimProjection,
+    PrimaryDevices, SCHEME_KEYS, ToggleControlsLegend,
+};
+pub use hud::{
+    BrawlerHudPlugin, BrawlerHudSettings, BrawlerHudStats, EguiHudMeasure, HUD_LAYER,
+    HUD_SMALL_FONT_POINTS, hud_color, hud_font, hud_painter, paint_hud,
 };
 pub use render::{BrawlerRenderAssets, BrawlerRenderPlugin, TerrainChunkMesh};
 pub use terrain::BrawlerTerrain;

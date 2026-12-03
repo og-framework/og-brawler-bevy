@@ -133,7 +133,27 @@ typedef int32_t ogb_status;
 #define OGB_SCHEME_MOVE_RELATIVE_AIM 3u
 #define OGB_SCHEME_AIM_RELATIVE_SWAPPED 4u
 
+#define OGB_HUD_COMMAND_RECT 1u
+#define OGB_HUD_COMMAND_LINE 2u
+#define OGB_HUD_COMMAND_TEXT 3u
+
+#define OGB_HUD_SMALL_FONT 0u
+
+#define OGB_HUD_SCOREBOARD 1u
+#define OGB_HUD_CONTROLS 2u
+#define OGB_HUD_NOTICE 4u
+#define OGB_HUD_COOP_HINT 8u
+#define OGB_HUD_LEGEND_OPEN 16u
+#define OGB_HUD_CAMERA_LOOK_ON 32u
+#define OGB_HUD_LEGACY_STICK_SWAP 64u
+
+#define OGB_HUD_STRING_LOCAL_PLAYER_LIMIT 1u
+#define OGB_HUD_STRING_SESSION_FULL 2u
+#define OGB_HUD_STRING_LOCAL_COOP_HINT 3u
+
 typedef struct ogb_peer ogb_peer;
+
+typedef struct ogb_hud ogb_hud;
 
 typedef void (*ogb_log_fn)(void* ctx, uint32_t level, const char* line);
 
@@ -541,6 +561,122 @@ typedef struct ogb_local_player
 	uint32_t refusal_serial;
 } ogb_local_player;
 
+typedef struct ogb_text_measure
+{
+	void* ctx;
+	void (*measure)(void* ctx, const char* text, uint32_t len, uint32_t font, float scale, float out[2]);
+} ogb_text_measure;
+
+typedef struct ogb_hud_color
+{
+	float r;
+	float g;
+	float b;
+	float a;
+} ogb_hud_color;
+
+typedef struct ogb_hud_command
+{
+	uint8_t  kind;
+	uint8_t  reserved0[3];
+	uint32_t index;
+} ogb_hud_command;
+
+typedef struct ogb_hud_rect
+{
+	float         x;
+	float         y;
+	float         width;
+	float         height;
+	ogb_hud_color color;
+} ogb_hud_rect;
+
+typedef struct ogb_hud_line
+{
+	float         start_x;
+	float         start_y;
+	float         end_x;
+	float         end_y;
+	float         thickness;
+	ogb_hud_color color;
+} ogb_hud_line;
+
+typedef struct ogb_hud_text
+{
+	float         x;
+	float         y;
+	float         scale;
+	ogb_hud_color color;
+	uint32_t      font;
+	uint32_t      text_offset;
+	uint32_t      text_length;
+} ogb_hud_text;
+
+typedef struct ogb_hud_list
+{
+	uint32_t               struct_size;
+	uint32_t               abi_version;
+	const ogb_hud_command* commands;
+	const ogb_hud_rect*    rects;
+	const ogb_hud_line*    lines;
+	const ogb_hud_text*    texts;
+	const char*            text_bytes;
+	uint32_t               command_count;
+	uint32_t               rect_count;
+	uint32_t               line_count;
+	uint32_t               text_count;
+	uint32_t               text_byte_count;
+	uint32_t               measure_calls;
+	uint64_t               hash;
+} ogb_hud_list;
+
+typedef struct ogb_hud_row
+{
+	uint32_t sim_id;
+	uint32_t score;
+	uint32_t ticks_until_respawn;
+	uint8_t  is_dead;
+	uint8_t  reserved0[3];
+	float    swatch[3];
+} ogb_hud_row;
+
+typedef struct ogb_match_hud
+{
+	uint32_t           struct_size;
+	uint32_t           abi_version;
+	uint32_t           flags;
+	uint32_t           scheme;
+	uint32_t           camera_mode;
+	float              canvas_width;
+	float              canvas_height;
+	float              join_screen_scale;
+	float              scoreboard_scale;
+	float              scoreboard_background_alpha;
+	float              controls_scale;
+	float              controls_background_alpha;
+	const ogb_hud_row* rows;
+	uint32_t           row_element_size;
+	uint32_t           row_count;
+	const char*        notice;
+	uint32_t           notice_length;
+	uint32_t           hint_length;
+	const char*        hint;
+} ogb_match_hud;
+
+typedef struct ogb_hud_settings
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	uint32_t flags;
+	float    canvas_width;
+	float    canvas_height;
+	float    join_screen_scale;
+	float    scoreboard_scale;
+	float    scoreboard_background_alpha;
+	float    controls_scale;
+	float    controls_background_alpha;
+} ogb_hud_settings;
+
 #ifdef __cplusplus
 #define OGB_ABI_ASSERT(condition, message) static_assert(condition, message)
 #define OGB_ALIGNOF(type) alignof(type)
@@ -583,6 +719,16 @@ OGB_ABI_ASSERT(sizeof(ogb_world_manifest) == 144u && OGB_ALIGNOF(ogb_world_manif
 OGB_ABI_ASSERT(sizeof(ogb_world_released) == 32u && OGB_ALIGNOF(ogb_world_released) == 8u,
 	"ogb_world_released is 32 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_local_player) == 16u && OGB_ALIGNOF(ogb_local_player) == 4u, "ogb_local_player is 16 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_text_measure) == 16u && OGB_ALIGNOF(ogb_text_measure) == 8u, "ogb_text_measure is 16 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_hud_color) == 16u && OGB_ALIGNOF(ogb_hud_color) == 4u, "ogb_hud_color is 16 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_hud_command) == 8u && OGB_ALIGNOF(ogb_hud_command) == 4u, "ogb_hud_command is 8 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_hud_rect) == 32u && OGB_ALIGNOF(ogb_hud_rect) == 4u, "ogb_hud_rect is 32 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_hud_line) == 36u && OGB_ALIGNOF(ogb_hud_line) == 4u, "ogb_hud_line is 36 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_hud_text) == 40u && OGB_ALIGNOF(ogb_hud_text) == 4u, "ogb_hud_text is 40 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_hud_list) == 80u && OGB_ALIGNOF(ogb_hud_list) == 8u, "ogb_hud_list is 80 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_hud_row) == 28u && OGB_ALIGNOF(ogb_hud_row) == 4u, "ogb_hud_row is 28 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_match_hud) == 88u && OGB_ALIGNOF(ogb_match_hud) == 8u, "ogb_match_hud is 88 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_hud_settings) == 40u && OGB_ALIGNOF(ogb_hud_settings) == 4u, "ogb_hud_settings is 40 bytes, aligned to 4");
 
 uint32_t ogb_abi_version(void);
 
@@ -659,6 +805,20 @@ ogb_status ogb_camera_settings_init(ogb_camera_settings* settings);
 ogb_status ogb_peer_set_camera_settings(ogb_peer* peer, const ogb_camera_settings* settings);
 
 ogb_status ogb_peer_camera(ogb_peer* peer, uint32_t local_index, float aspect, ogb_camera_view* out_view);
+
+ogb_status ogb_hud_create(ogb_hud** out_hud);
+
+ogb_status ogb_hud_destroy(ogb_hud* hud);
+
+ogb_status ogb_match_hud_init(ogb_match_hud* state);
+
+ogb_status ogb_hud_settings_init(ogb_hud_settings* settings);
+
+ogb_status ogb_hud_string(uint32_t which, const char** out_text, uint32_t* out_length);
+
+ogb_status ogb_hud_build(ogb_hud* hud, const ogb_match_hud* state, const ogb_text_measure* measure, ogb_hud_list* out_list);
+
+ogb_status ogb_peer_hud(ogb_peer* peer, const ogb_hud_settings* settings, const ogb_text_measure* measure, ogb_hud_list* out_list);
 
 #ifdef __cplusplus
 }

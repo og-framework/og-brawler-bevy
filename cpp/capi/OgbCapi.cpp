@@ -42,6 +42,7 @@
 #include "BrawlerBevyTraits.h"
 #include "OgbCamera.h"
 #include "OgbControls.h"
+#include "OgbHud.h"
 #include "OgbPresent.h"
 #include "OgbWorldStream.h"
 #include "glm/gtc/matrix_transform.hpp"
@@ -834,9 +835,15 @@ struct ogb_peer
 	std::array<std::optional<glm::vec3>, OGB_MAX_LOCAL_PLAYERS> cameraForward{};
 	std::optional<QueryVolumeId>               cameraProbe;
 	float                                      cameraProbeRadius = 0.f;
+	ogbHud::PublishedHud                       hud;
 
 	bool isAuthority() const { return config.role == OGB_ROLE_AUTHORITY; }
 	bool onFrameThread() const { return std::this_thread::get_id() == frameThread; }
+};
+
+struct ogb_hud
+{
+	ogbHud::PublishedHud published;
 };
 
 namespace
@@ -1686,6 +1693,99 @@ void writeCameraView(const ogbCamera::View& view, ogb_camera_view& out)
 	out.rotation[1] = view.rotation.y;
 	out.rotation[2] = view.rotation.z;
 	out.rotation[3] = view.rotation.w;
+}
+
+std::vector<brawlerScoreboardVisualization::ScoreboardRow> scoreboardRowsOf(ogb_peer& peer)
+{
+	using brawlerScoreboardVisualization::ScoreboardRow;
+	std::vector<ScoreboardRow> rows;
+	if (peer.phase != OGB_PHASE_STARTED)
+		return rows;
+	const auto* const snapshot = peer.host->runtime().getDisplaySnapshot();
+	const std::optional<uint32_t> nowTick =
+		snapshot != nullptr ? std::optional<uint32_t>(snapshot->clock.predictionTick) : std::nullopt;
+	for (const auto& [simId, pose] : peer.host->renderSink().poses())
+	{
+		if (!pose.applied)
+			continue;
+		ScoreboardRow row;
+		row.characterId = simId;
+		// ⛔G-24  docs/OgbCapi-guards.md
+		row.score = 0u;
+		const vizPalette::LinearColor& tint = vizPalette::kBrawlerPalette[vizPalette::tintIndexFor(static_cast<SimCharacterId>(simId))];
+		row.swatch = brawlerScoreboardVisualization::ScoreboardInk{ tint.r, tint.g, tint.b };
+		if (const simulatableBrawler::AllState* const state = peer.host->runtime().findDisplayVizState(simId))
+		{
+			const brawlerRingout::State& ringout = state->getState().get<brawlerRingout::State>();
+			row.isDead = brawlerRingout::isDead(ringout);
+			if (row.isDead && nowTick.has_value())
+				row.ticksUntilRespawn = brawlerScoreboardVisualization::scoreboardTicksUntilRespawn(ringout.respawnAtTick, *nowTick);
+		}
+		rows.push_back(row);
+	}
+	return brawlerScoreboardVisualization::orderedScoreboardRows(std::move(rows));
+}
+
+bool presentsOwnBrawler(ogb_peer& peer)
+{
+	if (peer.isAuthority() || peer.phase != OGB_PHASE_STARTED || peer.ownSimId == 0u)
+		return false;
+	const auto& poses = peer.host->renderSink().poses();
+	const auto own = poses.find(peer.ownSimId);
+	return own != poses.end() && own->second.applied;
+}
+
+std::size_t liveLocalPlayers(const ogb_peer& peer)
+{
+	return static_cast<std::size_t>(std::count_if(peer.localPlayers.players().begin(), peer.localPlayers.players().end(),
+		[](const brawlerLocalPlayers::LocalPlayer& player) { return player.state == brawlerLocalPlayers::State::Live; }));
+}
+
+hudDrawList::MatchHud matchHudOfPeer(ogb_peer& peer, const ogb_hud_settings& settings)
+{
+	hudDrawList::MatchHud hud;
+	hud.canvasWidth = settings.canvas_width;
+	hud.canvasHeight = settings.canvas_height;
+	const ogsimhoststd::PeerScope scope(peer.context);
+	if ((settings.flags & OGB_HUD_SCOREBOARD) != 0u)
+		hud.scoreboard = hudDrawList::MatchHudScoreboard{ scoreboardRowsOf(peer) };
+	// ⛔G-25  docs/OgbCapi-guards.md
+	if ((settings.flags & OGB_HUD_CONTROLS) != 0u && presentsOwnBrawler(peer))
+	{
+		hudDrawList::MatchHudControls controls;
+		controls.context = &ogbHud::mappingContext();
+		controls.input.scheme = dAttackMachineSimulation::g_movementScheme.load();
+		controls.input.view =
+			peer.cameraView.mode == OGB_CAMERA_SHARED ? brawlerControlsHud::CameraView::Shared : brawlerControlsHud::CameraView::Solo;
+		const ogbControls::LocalControls* const own = drivenControlsOf(peer, peer.ownSimId);
+		controls.input.cameraLookOn = own != nullptr && own->liveSample().blockLook;
+		controls.input.legendOpen = (settings.flags & OGB_HUD_LEGEND_OPEN) != 0u;
+		controls.input.legacyStickSwap = dAttackMachineSimulation::g_swapMoveAndAimSticks.load();
+		hud.controls = controls;
+	}
+	if (!peer.isAuthority() && (settings.flags & OGB_HUD_NOTICE) != 0u)
+		hud.localPlayerNotice = peer.localPlayers.notice(steadySeconds());
+	if ((settings.flags & OGB_HUD_COOP_HINT) != 0u && presentsOwnBrawler(peer) && liveLocalPlayers(peer) <= 1u)
+		hud.localCoopHint = brawlerJoinScreen::localCoopHintText();
+	ogbHud::applyScales(hud, settings.join_screen_scale, settings.scoreboard_scale, settings.scoreboard_background_alpha,
+		settings.controls_scale, settings.controls_background_alpha);
+	return hud;
+}
+
+ogb_status checkHudOut(ogb_hud_list* out_list)
+{
+	if (out_list == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	return checkPrefix(out_list->struct_size, out_list->abi_version, sizeof(ogb_hud_list));
+}
+
+void emptyHudView(ogb_hud_list& out)
+{
+	const uint32_t size = out.struct_size;
+	const uint32_t version = out.abi_version;
+	out = ogb_hud_list{};
+	out.struct_size = size;
+	out.abi_version = version;
 }
 } // namespace
 
@@ -2674,4 +2774,86 @@ extern "C" ogb_status ogb_world_chunk_hash(const ogb_world_offer* offer, uint64_
 		return shape;
 	*out_hash = ogbWorld::chunkContentHash(*offer);
 	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_hud_create(ogb_hud** out_hud)
+{
+	if (out_hud == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	*out_hud = new (std::nothrow) ogb_hud{};
+	return *out_hud == nullptr ? OGB_OPEN_FAILED : OGB_OK;
+}
+
+extern "C" ogb_status ogb_hud_destroy(ogb_hud* hud)
+{
+	if (hud == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	delete hud;
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_match_hud_init(ogb_match_hud* state)
+{
+	if (state == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	ogbHud::initMatchHud(*state);
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_hud_settings_init(ogb_hud_settings* settings)
+{
+	if (settings == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	ogbHud::initSettings(*settings);
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_hud_string(uint32_t which, const char** out_text, uint32_t* out_length)
+{
+	if (out_text == nullptr || out_length == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (which < OGB_HUD_STRING_LOCAL_PLAYER_LIMIT || which > OGB_HUD_STRING_LOCAL_COOP_HINT)
+		return OGB_INVALID_ARGUMENT;
+	const std::string& text = ogbHud::hudString(which);
+	*out_text = text.c_str();
+	*out_length = static_cast<uint32_t>(text.size());
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_hud_build(ogb_hud* hud, const ogb_match_hud* state, const ogb_text_measure* measure, ogb_hud_list* out_list)
+{
+	if (hud == nullptr || state == nullptr || !ogbHud::validMeasure(measure))
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status out = checkHudOut(out_list); out != OGB_OK)
+		return out;
+	if (const ogb_status prefix = checkPrefix(state->struct_size, state->abi_version, sizeof(ogb_match_hud)); prefix != OGB_OK)
+		return prefix;
+	emptyHudView(*out_list);
+	const std::optional<hudDrawList::MatchHud> match = ogbHud::matchHudOf(*state);
+	if (!match.has_value())
+	{
+		hud->published.clear();
+		return OGB_INVALID_ARGUMENT;
+	}
+	const ogb_status built = hud->published.build(*match, *measure);
+	hud->published.writeView(*out_list);
+	return built;
+}
+
+extern "C" ogb_status ogb_peer_hud(ogb_peer* peer, const ogb_hud_settings* settings, const ogb_text_measure* measure, ogb_hud_list* out_list)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (settings == nullptr || !ogbHud::validMeasure(measure))
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status out = checkHudOut(out_list); out != OGB_OK)
+		return out;
+	if (const ogb_status prefix = checkPrefix(settings->struct_size, settings->abi_version, sizeof(ogb_hud_settings)); prefix != OGB_OK)
+		return prefix;
+	if ((settings->flags & ~ogbHud::kSettingsFlags) != 0u || !ogbHud::finiteCanvas(settings->canvas_width, settings->canvas_height))
+		return OGB_INVALID_ARGUMENT;
+	emptyHudView(*out_list);
+	const ogb_status built = peer->hud.build(matchHudOfPeer(*peer, *settings), *measure);
+	peer->hud.writeView(*out_list);
+	return built;
 }

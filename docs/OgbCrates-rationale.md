@@ -389,3 +389,25 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
   slice. `present_into` and `draw_list` share one private `raw_present`; each call is one `ogb_peer_present`.
 - **Tests:** `draw_list`'s unit tests (op mapping, null views, the buffers read in place); `api.rs`'s authority case
   (an empty list, frame 0); `session.rs`'s client walk (a list with lines, its own brawler as owner, no overflow).
+
+## 13. The HUD (task 37b)
+
+`src/hud.rs` binds `ogb_hud_*` (`OgbHud-rationale.md` §1):
+- **The element types** (`HudColor`, `HudCommand`, `HudRect`, `HudLine`, `HudText`) are `#[repr(C)]` copies of the
+  bindgen structs, checked by `same_layout!` like the draw list's. `HudList<'a>` holds the slices and the text bytes;
+  `text_of` returns a run's text, `draws` resolves the commands in order (`HudDraw`), and `compute_hash` is og-brawler's
+  `hashOf` recomputed in Rust (`HudHash`, FNV-1a 64), which the tests compare with the library's.
+- **The measure** is the `HudMeasure` trait (any `FnMut(&str, u32, f32) -> [f32; 2]` is one). `with_measure` passes a
+  monomorphised `extern "C"` trampoline and a pointer to a stack frame that holds `&mut M`; the trampoline catches a
+  panic, answers it and every later call of the build with NaN, which the library refuses (`OgbHud-guards.md` G-02),
+  and the build returns `InvalidArgument`. No panic crosses the C frame.
+- **`Hud`** owns an `ogb_hud` (`Drop` destroys it; not `Send`, `Sync` or `Clone`); `Hud::build(&mut self, &MatchHud,
+  &mut M) -> Result<HudList<'_>>` borrows the list until the next build. A measure that panics or answers a
+  non-finite or negative size refuses the build with `InvalidArgument` and leaves an empty list. `MatchHud` (with `ScoreboardHud`, `HudRow` and
+  `ControlsHud`) and `HudSettings` take their defaults from `ogb_match_hud_init` and `ogb_hud_settings_init`.
+- **`Peer::hud(&mut self, &HudSettings, &mut M) -> Result<HudList<'_>>`** builds the peer's own list (`OgbHud-rationale.md`
+  §2): the scoreboard of the presented brawlers, and on a client its controls HUD, local-player notice and co-op hint;
+  empty before the peer starts. `&mut self` keeps the list from outliving the next build.
+- **`hud_string`** returns og-brawler's notice and hint texts.
+- **Tests:** `hud.rs`'s unit tests (kind mapping; the Rust hash equals the library's on the one-player state; a panicking
+  measure refuses after one call; the defaults).

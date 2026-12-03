@@ -2,7 +2,7 @@
 # bevy_og_brawler — rationale
 
 For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55;
-streamed terrain, task 11, §10; drawing and the camera, tasks 16 and 57, §11; the visualization, task 19, §13): the
+streamed terrain, task 11, §10; drawing and the camera, tasks 16 and 57, §11; the visualization, task 19, §13; the HUD, task 37b, §14): the
 Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
 `og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Six guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
 are its spawn's (§9); G-02, a brawler moves by its `Transform`, never by its mesh (§11); G-03 and G-04, the devices'
@@ -19,6 +19,7 @@ move keys and cursor (§12); G-05, the gamepads' connection order (§12); G-06, 
 <!-- lint-external-ref: TakeHighestAbsoluteValue -- Unreal Engine's Enhanced Input accumulation behaviour (InputAction.h), not a name of this tree -->
 <!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
 <!-- lint-external-ref: IsInputKeyDown -- Unreal Engine's APlayerController method, not a name of this tree -->
+<!-- lint-external-ref: controlsHudUImpl::toggleLegend -- og-brawler-unreal's function (Source/OGBrawlerUnreal/ControlsHudUImpl.cpp at 62999cf), not a name of this tree -->
 <!-- lint-external-ref: PerspectiveProjection::fov -- a field of Bevy's perspective projection (bevy_camera) -->
 <!-- lint-external-ref: PerspectiveProjection::update -- a method of Bevy's perspective projection (bevy_camera) -->
 <!-- lint-external-ref: TransformSystems::Propagate -- Bevy's transform-propagation system set (bevy_transform) -->
@@ -482,7 +483,10 @@ reader orders itself, so an app without `OgBrawlerPlugin` reads this frame's dev
 before `Frame` (so the peer frame of the same update posts them). It is a separate plugin because a host that drives
 its players by script must not have idle devices take them over.
 
-**The map** (`controls.rs`'s constants; the user may change it):
+**The map** (`controls.rs`'s constants; the user may change it). Since task 37b's rework (the lead's ruling of
+2026-12-03) Bevy binds og-brawler's own keys wherever the controls HUD names one, because the HUD's key texts come from
+og-brawler's default mapping context (`OgbHud-rationale.md` §2): the scheme keys are 7, 8, 9 and 0 (they were 1 to 4,
+the Backlog's keys) and H and the gamepad's View button toggle the legend.
 
 | Action | Unreal (og-brawler's `GameInputMapping.cpp`) | Bevy, local index 0 | Bevy, gamepad k → local index k |
 |---|---|---|---|
@@ -494,7 +498,8 @@ its players by script must not have idle devices take them over.
 | RightAttack | right mouse button, RT | `MouseButton::Right` | `RightTrigger2` (RT) |
 | HoldGuard | Left Shift, LB | `ShiftLeft` | `LeftTrigger` (LB) |
 | BlockLook (toggle) | 5, Y | `Digit5` | `North` (Y) |
-| Schemes | 7, 8, 9, 0 | `Digit1` to `Digit4` (the Backlog's keys) | — |
+| Schemes | 7, 8, 9, 0 | `Digit7`, `Digit8`, `Digit9`, `Digit0` | — |
+| ToggleControlsLegend (toggle) | H, View | `KeyH` | `Select` (View) |
 | Cursor | the mouse position, primary player | the last `CursorMoved` in the primary window | — |
 
 - **Gamepads** are numbered in connection order (task 57, G-05): `GamepadConnectionOrder` (resource) appends a pad at
@@ -504,7 +509,12 @@ its players by script must not have idle devices take them over.
   post), and a re-join starts from the pad's present state.
 - **The move keys** combine the keys and the D-pad per axis by the larger absolute value, Enhanced Input's default
   `TakeHighestAbsoluteValue` (G-03). `dpad_held` is any D-pad button held, Unreal's `IsInputKeyDown` test.
-- **Edges:** the block-look toggle and the scheme keys are `just_pressed`; everything else is held.
+- **Edges:** the block-look toggle, the scheme keys and the legend toggle are `just_pressed`; everything else is held.
+- **The legend toggle** (task 37b): `LEGEND_KEY` (index 0) and `GAMEPAD_LEGEND_BUTTON` (the index's gamepad) send one
+  `ToggleControlsLegend` message per press of a live index, as Unreal's input component calls
+  `controlsHudUImpl::toggleLegend` once per Started edge of any local player's `ToggleControlsLegend` action. The
+  legend is one flag for the app, as Unreal's console variable is; `BrawlerHudPlugin` flips it (§14). It is not a
+  field of `Controls`: no simulation input reads the legend.
 - **The cursor** is the last `CursorMoved` position (logical pixels) until a `CursorLeft` (G-04). The ray is the lent
   camera's `viewport_to_world` at that position, in the camera's world space, which is the simulation frame relative to
   the anchor here; the pixels the ABI's cursor latch counts are that position times the window's scale factor.
@@ -570,3 +580,46 @@ Bevy's `GizmoPlugin` (in `DefaultPlugins` with the `bevy_gizmos` feature this cr
   the entity is shown, the live pooled spheres equal the spheres listed, the capacities are `[1664, 1664, 3968]` and never
   change, no overflow, and one `[OgBevy.Viz]` line at exit. Seen failing: R4 indices not rebased, R5 arc segments
   skipped, R6 positions not reserved, R7 pool not hidden, R8 mesh never shown.
+
+## 14. The HUD (task 37b)
+
+<!-- lint-external-ref: bevy_egui -- the crate bevy_egui 0.42.0 from crates.io (Cargo.lock), not a crate of this tree -->
+<!-- lint-external-ref: EguiPlugin -- bevy_egui 0.42.0's plugin, not a name of this tree -->
+<!-- lint-external-ref: EguiPrimaryContextPass -- bevy_egui 0.42.0's schedule for the primary context's UI systems, not a name of this tree -->
+<!-- lint-external-ref: default_fonts -- a Cargo feature of bevy_egui 0.42.0 (egui's bundled fonts), not a name of this tree -->
+<!-- lint-external-ref: layout_no_wrap -- a method of egui 0.36's font view (epaint), not a name of this tree -->
+
+`BrawlerHudPlugin` paints og-brawler's HUD draw list (`OgbHud-rationale.md`) over the primary egui context: the
+scoreboard, the controls HUD, the local-player notice and the co-op hint. It is a plugin of its own; an app adds
+`EguiPlugin` beside it, with the `render` feature of `bevy_egui` to see it.
+
+- **The version.** `bevy_egui` `=0.42.0`, the release built against Bevy 0.19 (0.40 to 0.42 target Bevy 0.19, 0.43
+  targets 0.20), with egui 0.36. This crate takes it with `default-features = false` and `default_fonts`, so it builds
+  egui's fonts and context but no renderer, clipboard or picking; the stand-in adds `render`.
+- **Each frame**, in `EguiPrimaryContextPass` (egui's pass has begun, so its fonts exist), the system sets the canvas to
+  the context's content rect, builds the peer's list with `Peer::hud` and paints it on a foreground layer of its own,
+  `HUD_LAYER`. With the window's scale factor at 1, as the stand-in sets it, egui's points are pixels.
+- **The measure** is `EguiHudMeasure`: the size of egui's `layout_no_wrap` galley of the text, in the proportional font
+  at `HUD_SMALL_FONT_POINTS` (12) times the scale. og-brawler lays every run out with that size, so the painted text and
+  the layout agree.
+- **The paint** is `paint_hud`: a rectangle filled with no rounding, a line as a stroke of the list's thickness, and a
+  text run from its top-left corner in the font the measure used. Colours are og-brawler's linear floats, converted to
+  egui's sRGB `Color32` (`hud_color`), as Unreal's canvas converts its linear colours.
+- **`BrawlerHudSettings`** holds og-brawler's `HudSettings` and an on switch; **`BrawlerHudStats`** keeps the frames
+  drawn, the last list's command count, hash, measure calls and texts, and the refusals, and the plugin logs
+  `[OgBevy.Hud] frames= ... refused=` at `AppExit`.
+- **The legend** opens and closes on `ToggleControlsLegend` (§12): in `PreUpdate`, after `OgBrawlerSystems::Controls`,
+  the plugin flips `BrawlerHudSettings`' `settings.legend_open` once per message and logs
+  `[OgBevy.Hud] legend_open= presses=`. The plugin registers the message too, so it runs without `DeviceControlsPlugin`.
+- **The input history** is not drawn: og-brawler has no builder for it (`OgbHud-rationale.md` §3), and it stays off, its
+  default.
+- **Tests:** `tests/hud.rs`: the golden (`OgbHud-rationale.md` §4) and its +1 px case; the egui measure is finite, grows
+  with the text and with the scale; every scripted state builds with the egui measure to the pinned command count; the
+  painter emits one shape per command, in order, at the command's place and colour; the linear-to-sRGB colour; and
+  `every_key_of_the_controls_panel_does_its_rows_action_in_bevy_and_h_or_view_opens_the_legend` (task 37b's rework):
+  it builds og-brawler's collapsed Solo controls panel, maps each key text to a Bevy input by og-brawler's key names
+  (`KeyGlyphs.h`), presses it in an app with `DeviceControlsPlugin` and `BrawlerHudPlugin`, and needs the rows in
+  order to do block look, the four schemes in `MovementScheme` order and the legend, each key of a row the same; a
+  scheme row's key must set the scheme that lights that row; H then opens the legend (the list grows to the open
+  panel's) and the pad's View closes it. **Seen failing** with round 1's `Digit1` to `Digit4` scheme keys:
+  `the panel shows "7" (row "7"); Bevy's Key(Digit7) did []`.

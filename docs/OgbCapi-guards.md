@@ -2,7 +2,7 @@
 # The C ABI's guards
 
 Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
-`cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so has `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`). Each has a tag at its site. Ids are never reused.
+`cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so have `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`) and `cpp/capi/OgbHud.h` (`OgbHud-guards.md`). Each has a tag at its site. Ids are never reused.
 
 <!-- lint-external-ref: lc_coop_full_1 -- a run's tag: gate 58's kept run, in the initiative's gate folder outside this tree -->
 
@@ -307,6 +307,28 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   prediction tick (the tick `[Terrain.Registered]` ages against). Called after it, the frame counts the displayed state;
   called with the peer's policy tick on an authority's clock it would age the start wrongly. The hold's lines
   (`notePlacement`) are logged after the count, so `[Terrain.Body]` still follows `[Terrain.Registered]` directly.
+
+## G-24 — a client's scoreboard score stays 0 until a score path exists
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `scoreboardRowsOf`, the score line.
+- **Prohibition:** do not fill a scoreboard row's score from a client's own runtime, its simulation state or any count
+  it makes itself.
+- **Consequence:** the ring-out score is `brawlerRingout::ScoreSystem`'s, which is `AuthorityOnly`; Unreal's scoreboard
+  reads it from the character's replicated score. A client of this library has no such channel, so any number it made
+  itself would be a second score that the authority's can disagree with, drawn as if it were the match's.
+- **What breaks if it moves:** a score path from the authority (a session message or a presentation slice) is the
+  change that replaces this line; the row's other fields stay the display state's.
+
+## G-25 — the controls HUD draws only for a client's own presented brawler
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `matchHudOfPeer`, the controls branch.
+- **Prohibition:** do not draw the controls HUD on the authority, before the peer starts, or before the client's own
+  brawler has an applied pose.
+- **Consequence:** the controls HUD reads the primary player's live controls and the client's camera. Unreal's draws
+  nothing while its player has no brawler (spawning, spectating). Drawn earlier, it shows a scheme and a camera for a
+  player that has none, and the authority, which has no local player, would show one.
+- **What breaks if it moves:** `presentsOwnBrawler` reads the render sink's poses, which `ogb_peer_frame` writes; the
+  HUD must be built after the frame, as `ogb_peer_present` is.
 
 ## §R — Retired ids
 

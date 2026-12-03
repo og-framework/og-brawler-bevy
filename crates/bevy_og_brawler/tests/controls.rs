@@ -88,7 +88,7 @@ fn a_pressed_key_or_button_is_an_edge_and_a_held_one_a_level() {
     let (mut app, window) = device_app();
     app.update();
     key(&mut app, window, KeyCode::Digit5, ButtonState::Pressed);
-    key(&mut app, window, KeyCode::Digit3, ButtonState::Pressed);
+    key(&mut app, window, KeyCode::Digit9, ButtonState::Pressed);
     key(&mut app, window, KeyCode::ShiftLeft, ButtonState::Pressed);
     mouse(&mut app, window, MouseButton::Left, ButtonState::Pressed);
     app.update();

@@ -22,11 +22,13 @@ pub const HOLD_GUARD_KEY: KeyCode = KeyCode::ShiftLeft;
 pub const BLOCK_LOOK_KEY: KeyCode = KeyCode::Digit5;
 /// The primary player's scheme keys, in `MovementScheme` order.
 pub const SCHEME_KEYS: [(KeyCode, MovementScheme); 4] = [
-    (KeyCode::Digit1, MovementScheme::CameraRelative),
-    (KeyCode::Digit2, MovementScheme::AimRelative),
-    (KeyCode::Digit3, MovementScheme::MoveRelativeAim),
-    (KeyCode::Digit4, MovementScheme::AimRelativeSwapped),
+    (KeyCode::Digit7, MovementScheme::CameraRelative),
+    (KeyCode::Digit8, MovementScheme::AimRelative),
+    (KeyCode::Digit9, MovementScheme::MoveRelativeAim),
+    (KeyCode::Digit0, MovementScheme::AimRelativeSwapped),
 ];
+/// The primary player's controls-legend toggle key.
+pub const LEGEND_KEY: KeyCode = KeyCode::KeyH;
 /// The primary player's attack buttons: left, right.
 pub const ATTACK_BUTTONS: [MouseButton; 2] = [MouseButton::Left, MouseButton::Right];
 /// A gamepad's attack buttons: left (RB), right (RT).
@@ -36,6 +38,8 @@ pub const GAMEPAD_ATTACK_BUTTONS: [GamepadButton; 2] =
 pub const GAMEPAD_HOLD_GUARD_BUTTON: GamepadButton = GamepadButton::LeftTrigger;
 /// A gamepad's block-look toggle button (Y).
 pub const GAMEPAD_BLOCK_LOOK_BUTTON: GamepadButton = GamepadButton::North;
+/// A gamepad's controls-legend toggle button (View).
+pub const GAMEPAD_LEGEND_BUTTON: GamepadButton = GamepadButton::Select;
 /// A gamepad's D-pad buttons.
 pub const DPAD_BUTTONS: [GamepadButton; 4] = [
     GamepadButton::DPadUp,
@@ -77,6 +81,10 @@ pub const LOCAL_COOP_KEY_TABLE: [(&str, KeyCode); 8] = [
     ("PageDown", KeyCode::PageDown),
     ("Enter", KeyCode::Enter),
 ];
+
+/// One press of a live local player's `LEGEND_KEY` or `GAMEPAD_LEGEND_BUTTON`: flips the controls legend once.
+#[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToggleControlsLegend;
 
 /// The keys that add and remove a local player: og-brawler's two names through `LOCAL_COOP_KEY_TABLE`.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,7 +155,7 @@ impl GamepadConnectionOrder {
 
 /// Reads the keyboard, the mouse and the gamepads into `LocalControls` in `OgBrawlerSystems::Controls`: the keyboard
 /// and the mouse drive local index 0, gamepad k (in connection order) drives local index k. Its local co-op keys send
-/// `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave`.
+/// `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave`; a live player's legend keys send `ToggleControlsLegend`.
 ///
 /// # Panics
 ///
@@ -178,6 +186,7 @@ impl Plugin for DeviceControlsPlugin {
             .add_message::<CursorLeft>()
             .add_message::<RequestLocalPlayerJoin>()
             .add_message::<RequestLocalPlayerLeave>()
+            .add_message::<ToggleControlsLegend>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Controls.after(InputSystems))
             .add_systems(
                 PreUpdate,
@@ -206,6 +215,8 @@ pub struct PrimaryDevices {
     pub block_look_pressed: bool,
     /// The scheme of the first `SCHEME_KEYS` key pressed this frame.
     pub scheme_pressed: Option<MovementScheme>,
+    /// `LEGEND_KEY` pressed this frame.
+    pub legend_pressed: bool,
     /// `ATTACK_BUTTONS` held: left, right.
     pub attacks: [bool; 2],
     /// The mouse motion this frame: x right, y down.
@@ -231,6 +242,8 @@ pub struct GamepadDevices {
     pub hold_guard: bool,
     /// `GAMEPAD_BLOCK_LOOK_BUTTON` pressed this frame.
     pub block_look_pressed: bool,
+    /// `GAMEPAD_LEGEND_BUTTON` pressed this frame.
+    pub legend_pressed: bool,
 }
 
 fn axis(positive: bool, negative: bool) -> f32 {
@@ -283,6 +296,20 @@ impl DeviceFrame {
             scheme: primary.and_then(|primary| primary.scheme_pressed),
         }
     }
+
+    /// The legend toggle presses of local index `local_index` this frame: its keyboard's and its gamepad's.
+    pub fn legend_presses_of(&self, local_index: usize) -> usize {
+        let keyboard = local_index == 0
+            && self
+                .primary
+                .as_ref()
+                .is_some_and(|primary| primary.legend_pressed);
+        let gamepad = self
+            .gamepads
+            .get(local_index)
+            .is_some_and(|gamepad| gamepad.legend_pressed);
+        usize::from(keyboard) + usize::from(gamepad)
+    }
 }
 
 fn request_local_players(
@@ -311,6 +338,7 @@ fn gamepad_devices(gamepad: &Gamepad) -> GamepadDevices {
         attacks: GAMEPAD_ATTACK_BUTTONS.map(|button| gamepad.pressed(button)),
         hold_guard: gamepad.pressed(GAMEPAD_HOLD_GUARD_BUTTON),
         block_look_pressed: gamepad.just_pressed(GAMEPAD_BLOCK_LOOK_BUTTON),
+        legend_pressed: gamepad.just_pressed(GAMEPAD_LEGEND_BUTTON),
     }
 }
 
@@ -347,6 +375,7 @@ fn read_devices(
     mut order: ResMut<GamepadConnectionOrder>,
     local_players: Res<LocalPlayers>,
     mut controls: ResMut<LocalControls>,
+    mut legend: MessageWriter<ToggleControlsLegend>,
 ) {
     // ⛔G-04  docs/BevyOgBrawler-guards.md
     if let Some(last) = moved.read().last() {
@@ -365,6 +394,7 @@ fn read_devices(
                 .iter()
                 .find(|(key, _)| keys.just_pressed(*key))
                 .map(|&(_, scheme)| scheme),
+            legend_pressed: keys.just_pressed(LEGEND_KEY),
             attacks: buttons.as_ref().map_or([false, false], |buttons| {
                 ATTACK_BUTTONS.map(|button| buttons.pressed(button))
             }),
@@ -393,5 +423,10 @@ fn read_devices(
                 .and_then(|index| local_players.get(index))
                 .is_some_and(|player| player.state == LocalPlayerState::Live);
         *slot = live.then(|| frame.controls_of(local_index));
+        if live {
+            legend.write_batch(
+                (0..frame.legend_presses_of(local_index)).map(|_| ToggleControlsLegend),
+            );
+        }
     }
 }

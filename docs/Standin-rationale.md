@@ -5,7 +5,7 @@
 <!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
 <!-- lint-external-ref: vec_map -- a crates.io package gilrs depends on, listed in Cargo.lock, not a name of this tree -->
 
-For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13): the stand-in host. One process is one peer (design D4): an
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13; the HUD, task 37b, §14): the stand-in host. One process is one peer (design D4): an
 authority (`--server`) or a client (`--client`), each a Bevy app of `bevy_og_brawler`'s plugin (`BevyOgBrawler-rationale.md`)
 and either `MinimalPlugins` (headless) or, for a client without `--headless`, Bevy's `DefaultPlugins` and a window (§9). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
@@ -67,13 +67,13 @@ One command per line; `#` starts a comment; blank lines are skipped.
 <tick> join_local                ask the server for one more local player (RequestLocalPlayerJoin)
 <tick> leave_local               ask the server to remove the highest local player (RequestLocalPlayerLeave)
 <tick> quit                      stop the session and exit 0
-<tick> key <K> down|up           a synthetic key event; K is W, A, S, D, LeftShift, Tab, End or a digit (--devices, §10)
+<tick> key <K> down|up           a synthetic key event; K is W, A, S, D, LeftShift, Tab, End, H or a digit (--devices, §10)
 <tick> mouse left|right down|up  a synthetic mouse button event (--devices)
 <tick> cursor <x> <y>            a synthetic cursor move to (x, y), logical pixels of the window (--devices)
 <tick> look <dx> <dy>            a synthetic mouse motion, y down (--devices)
 <tick> pad <k> connect           connects synthetic gamepad k (0 to 3), after pads 0 to k − 1 (--devices)
 <tick> pad <k> stick left|right <x> <y>   sets that stick of pad k, each axis −1 to 1, y up (--devices)
-<tick> pad <k> button <B> down|up         B is RightTrigger, RightTrigger2, LeftTrigger, North or a DPad button (--devices)
+<tick> pad <k> button <B> down|up         B is RightTrigger, RightTrigger2, LeftTrigger, North, View or a DPad button (--devices)
 ```
 
 - **The tick** is the script's own clock: `floor((now − epoch) × 60)`, with `now` the host's Unix time. Before the
@@ -372,3 +372,11 @@ can pair each key with the present that carried the frame that read it.
 malformed value refused with its reason, each switch refused on a server and on a `--headless` client). Its default
 case fails if a default changes (seen failing in task 78b with `pipelined` back on). `last`, `bevy`, `on` still give
 task 16's frame.
+
+## 14. The HUD (task 37b)
+
+A windowed client adds `bevy_egui`'s `EguiPlugin` and `bevy_og_brawler`'s `BrawlerHudPlugin` (`BevyOgBrawler-rationale.md`
+§14), with `bevy_egui`'s `render` feature, so the scoreboard, the controls HUD and the local-player notice draw over
+the game. The co-op hint is on only with `--devices`, because only a client that reads devices can add a local player;
+the windowed app logs `[Standin.Hud] coop_hint=0|1` at startup. A headless client draws no HUD. Task 37b's windowed
+screenshots of one player, two local players and the cap notice are in its impl notes.

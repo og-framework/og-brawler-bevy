@@ -192,7 +192,8 @@ With the tests off and `OGB_CATCH2_DIR` unset, no Unreal path enters the CMake c
   - `env::set_var` is `unsafe` in edition 2024; a build script is single-threaded, so nothing reads the environment
     concurrently.
 - **The workspace:** resolver 3, edition 2024, `publish = false`, BUSL-1.1 except `crates/og-terrain` (MPL-2.0). Only
-  `bevy_og_brawler` and `standin` depend on Bevy (task 6, `BevyOgBrawler-rationale.md` §1).
+  `bevy_og_brawler` and `standin` depend on Bevy (task 6, `BevyOgBrawler-rationale.md` §1), and since task 37b on
+  `bevy_egui` `=0.42.0`, the release for Bevy 0.19 (`BevyOgBrawler-rationale.md` §14).
 
 ## 9. Costs on this host (2026-11-29; 12–13 GB of RAM free)
 

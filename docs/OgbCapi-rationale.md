@@ -468,3 +468,9 @@ A started client runs og-brawler's `visualizeBrawler` for every listed brawler a
 `vizDrawList::BasicVizDrawList`, and `ogb_peer_present` returns that list as flat views appended to `ogb_present` (24 to
 168 bytes; the 24-byte struct is still accepted and its tail untouched). The ABI, the frame path, `BasicPeerViz`, the
 allocation rule and the tests are in `OgbPresent-rationale.md`; the guards are `OgbPresent-guards.md` and G-21.
+
+## 15. The HUD draw list (task 37b)
+
+`ogb_peer_hud` builds og-brawler's HUD draw list from the peer's own state, and `ogb_hud_build` builds it from a state
+the caller scripts; both return it as flat views. The ABI, the live gather, the golden and the tests are in
+`OgbHud-rationale.md`; its guards are `OgbHud-guards.md`, and the gather's are G-24 and G-25.
