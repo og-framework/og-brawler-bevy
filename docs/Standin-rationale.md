@@ -67,10 +67,13 @@ One command per line; `#` starts a comment; blank lines are skipped.
 <tick> join_local                ask the server for one more local player (RequestLocalPlayerJoin)
 <tick> leave_local               ask the server to remove the highest local player (RequestLocalPlayerLeave)
 <tick> quit                      stop the session and exit 0
-<tick> key <K> down|up           a synthetic key event; K is W, A, S, D, LeftShift or a digit (--devices, §10)
+<tick> key <K> down|up           a synthetic key event; K is W, A, S, D, LeftShift, Tab, End or a digit (--devices, §10)
 <tick> mouse left|right down|up  a synthetic mouse button event (--devices)
 <tick> cursor <x> <y>            a synthetic cursor move to (x, y), logical pixels of the window (--devices)
 <tick> look <dx> <dy>            a synthetic mouse motion, y down (--devices)
+<tick> pad <k> connect           connects synthetic gamepad k (0 to 3), after pads 0 to k − 1 (--devices)
+<tick> pad <k> stick left|right <x> <y>   sets that stick of pad k, each axis −1 to 1, y up (--devices)
+<tick> pad <k> button <B> down|up         B is RightTrigger, RightTrigger2, LeftTrigger, North or a DPad button (--devices)
 ```
 
 - **The tick** is the script's own clock: `floor((now − epoch) × 60)`, with `now` the host's Unix time. Before the
@@ -119,6 +122,8 @@ frame thread drained it, at most one frame after it was written. The stand-in's 
 | `[Standin.Epoch] epoch=<unix>` | the epoch is known |
 | `[Standin.Script] tick=… step_tick=… command=…` | each script command applied |
 | `[Standin.Device] <command>` | each synthetic device event written (`--devices`, §10) |
+| `[Standin.Pad] connected entity=<entity> name=<name>` | `--devices`, each `Gamepad` entity the frame it appears, real or synthetic (`standin pad <k>`) |
+| `[Standin.Camera] frame=<n> tick=<t> mode=<Solo/Shared/None> reseeded=… blending=… collided=… pitch=… yaw=… boom=… hfov=… eye=(x, y, z) local_presented=[ids] roots=[id:(x, y, z);…] requested=[indices]` | `--devices`, a started client, every frame after `Present`: the camera this frame solved, the local brawlers (index 0's and each Live player's) the peer presents this frame with their roots, and the indices still `Requested` |
 | `[Standin.Quit] tick=<t>` | the script's `quit` |
 | `[Standin.Pose] tick=<t> sim_id=<N> x=… y=… z=…` | the authority only, once per 5 script ticks after the epoch: each brawler with an applied pose, world metres. The coop check reads the server's poses from it (`Scenario-rationale.md` §7) |
 | `[Standin.Exit] code=<c> cause=…` | an error exit (§4) |
@@ -214,7 +219,7 @@ A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms ru
   on a scaled desktop too), `PresentMode::AutoVsync`, titled with the role. `Last` ends with a sleep that keeps each frame
   at least 16.67 ms, a 60 fps cap on a display faster than 60 Hz.
 - **`BrawlerRenderPlugin`** (`BevyOgBrawler-rationale.md` §11): the brawlers and the terrain chunks.
-- **The view:** a `Camera3d` (ACES-fitted tonemapping) named in `HostCameraLend`, so the plugin's solo camera places it
+- **The view:** a `Camera3d` (ACES-fitted tonemapping) named in `HostCameraLend`, so the plugin's camera (og-brawler's director, Solo or Shared) places it
   (`BevyOgBrawler-rationale.md` §11); a directional light of 10 000 lux without shadow maps, an ambient light of 250, and
   a sky clear colour. The camera's spawn pose is replaced from the first lent frame on.
 - **Screenshots:** F12 saves `<role>_keyNNN_tick<T>.png`; each `--screenshot-at` tick saves `<role>_tickNNNNN.png` in the
@@ -243,6 +248,15 @@ local player 0 every frame of the session, so under `--devices` player 0 follows
   `AccumulatedMouseMotion` in `PreUpdate`, and the plugin reads those as it reads real devices. Nothing touches the OS:
   the cursor is a `CursorMoved` message, never `Window::set_cursor_position`, which would move the real mouse pointer
   (`BevyOgBrawler-guards.md` G-04). Each event logs `[Standin.Device] <command>`.
+- **Synthetic gamepads** (task 57). `pad <k> connect` spawns an entity and writes what gilrs's event system writes for a
+  pad it found (`GamepadConnectionEvent` and `RawGamepadEvent`, named `standin pad <k>`); `stick` and `button` write
+  the raw axis and button events for it. Bevy's gamepad systems then make it a `Gamepad`, and the plugin numbers it by
+  connection order (`BevyOgBrawler-guards.md` G-05), so with no real pad connected, pad k drives local index k. A pad
+  connected out of order is refused with a `[Standin.Pad]` warning. `[Standin.Pad] connected` lines name every
+  `Gamepad`, so a run shows whether a real pad took a number.
+- **The local co-op keys** (task 57): `key Tab` and `key End` press og-brawler's add and remove keys; the plugin writes
+  the join and leave requests (`BevyOgBrawler-rationale.md` §9), as the script's `join_local` and `leave_local` do
+  without devices.
 - **A script with a device command needs `--devices`**; without it the stand-in refuses the script at start (exit 2).
 - **Real gamepads.** The stand-in enables Bevy's `bevy_gilrs` feature (only here; `bevy_og_brawler` leaves it to the
   host, `BevyOgBrawler-rationale.md` §1). The windowed client has `GilrsPlugin` in `DefaultPlugins`; `install` adds it
@@ -257,6 +271,9 @@ local player 0 every frame of the session, so under `--devices` player 0 follows
   (`GamepadConnectionEvent` and `RawGamepadEvent`, then a button and an axis) reaches local player 0's controls. gilrs's
   own state is private, so the test cannot see whether it found the host's devices; with a real pad connected, the
   test pad is not index 0 and the test checks only that it drives no player that is not live.
+- **The pad check** (`devices.rs`, `the_scripts_pads_connect_in_order_and_pad_k_reaches_index_k_only_while_it_is_live`,
+  task 57): pad 1's connect before pad 0's is refused; pads 0 and 1 connect with their names; pad 0's left stick reaches
+  index 0, and pad 1, whose index is not live, sends nothing.
 
 ## 11. The visualization (task 19)
 

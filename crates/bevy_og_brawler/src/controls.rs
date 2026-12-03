@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: BUSL-1.1
 // docs/BevyOgBrawler-rationale.md · docs/BevyOgBrawler-guards.md
 
-use bevy::input::gamepad::{Gamepad, GamepadButton};
+use bevy::input::gamepad::{Gamepad, GamepadButton, GamepadConnection, GamepadConnectionEvent};
 use bevy::input::keyboard::KeyCode;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton};
 use bevy::input::{ButtonInput, InputSystems};
 use bevy::prelude::*;
 use bevy::window::{CursorLeft, CursorMoved, PrimaryWindow};
-use og_brawler::{Controls, Cursor, LocalPlayerState, MovementScheme};
+use og_brawler::{Controls, Cursor, LocalCoopKeyNames, LocalPlayerState, MovementScheme, Peer};
 
-use crate::{HostCameraLend, LocalControls, LocalPlayers, OgBrawlerSystems};
+use crate::{
+    HostCameraLend, LocalControls, LocalPlayers, OgBrawlerSystems, RequestLocalPlayerJoin,
+    RequestLocalPlayerLeave,
+};
 
 /// The primary player's move keys: forward, back, left, right.
 pub const MOVE_KEYS: [KeyCode; 4] = [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD];
@@ -41,18 +44,145 @@ pub const DPAD_BUTTONS: [GamepadButton; 4] = [
     GamepadButton::DPadRight,
 ];
 
-/// Reads the keyboard, the mouse and the gamepads into `LocalControls` in `OgBrawlerSystems::Controls`: the keyboard,
-/// the mouse and the first gamepad drive local index 0, gamepad i (in entity order) drives local index i.
+/// Which local players aim at the cursor's ray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseAimProjection {
+    /// Local index 0 only.
+    PrimaryOnly,
+    /// Every Live local player, as Unreal's input component projects the one cursor for each local player.
+    EveryLocalPlayer,
+}
+
+impl MouseAimProjection {
+    /// Whether local index `local_index` gets the cursor's ray.
+    pub fn reaches(self, local_index: usize) -> bool {
+        match self {
+            MouseAimProjection::PrimaryOnly => local_index == 0,
+            MouseAimProjection::EveryLocalPlayer => true,
+        }
+    }
+}
+
+/// The mouse aim's projection: the one place it is chosen.
+pub const MOUSE_AIM_PROJECTION: MouseAimProjection = MouseAimProjection::EveryLocalPlayer;
+
+/// Each key name og-brawler may give its local co-op keys (Unreal's `EKeys` names), with its Bevy key.
+pub const LOCAL_COOP_KEY_TABLE: [(&str, KeyCode); 8] = [
+    ("Tab", KeyCode::Tab),
+    ("End", KeyCode::End),
+    ("Home", KeyCode::Home),
+    ("Insert", KeyCode::Insert),
+    ("Delete", KeyCode::Delete),
+    ("PageUp", KeyCode::PageUp),
+    ("PageDown", KeyCode::PageDown),
+    ("Enter", KeyCode::Enter),
+];
+
+/// The keys that add and remove a local player: og-brawler's two names through `LOCAL_COOP_KEY_TABLE`.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalCoopKeys {
+    /// Sends `RequestLocalPlayerJoin` when pressed.
+    pub add: KeyCode,
+    /// Sends `RequestLocalPlayerLeave` when pressed.
+    pub remove: KeyCode,
+}
+
+impl LocalCoopKeys {
+    /// The Bevy keys of `names` in `table`; the error names the first name with no entry.
+    pub fn of(
+        names: LocalCoopKeyNames,
+        table: &[(&str, KeyCode)],
+    ) -> Result<LocalCoopKeys, String> {
+        let key = |name: &str| {
+            table
+                .iter()
+                .find(|(entry, _)| *entry == name)
+                .map(|&(_, key)| key)
+                .ok_or_else(|| {
+                    format!(
+                        "og-brawler's local co-op key name \"{name}\" has no entry in LOCAL_COOP_KEY_TABLE"
+                    )
+                })
+        };
+        Ok(LocalCoopKeys {
+            add: key(names.add)?,
+            remove: key(names.remove)?,
+        })
+    }
+}
+
+/// The connected gamepads in the order they connected; a disconnected one leaves, and the later ones move up.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct GamepadConnectionOrder(Vec<Entity>);
+
+impl GamepadConnectionOrder {
+    /// Notes one connection event; a repeated one changes nothing.
+    pub fn note(&mut self, event: &GamepadConnectionEvent) {
+        match event.connection {
+            GamepadConnection::Connected { .. } => {
+                if !self.0.contains(&event.gamepad) {
+                    self.0.push(event.gamepad);
+                }
+            }
+            GamepadConnection::Disconnected => self.0.retain(|&pad| pad != event.gamepad),
+        }
+    }
+
+    /// The gamepads of `present` in connection order; one never seen connecting follows, by entity.
+    pub fn ordered(&self, present: &[Entity]) -> Vec<Entity> {
+        let mut unseen: Vec<Entity> = present
+            .iter()
+            .copied()
+            .filter(|pad| !self.0.contains(pad))
+            .collect();
+        unseen.sort();
+        self.0
+            .iter()
+            .copied()
+            .filter(|pad| present.contains(pad))
+            .chain(unseen)
+            .collect()
+    }
+}
+
+/// Reads the keyboard, the mouse and the gamepads into `LocalControls` in `OgBrawlerSystems::Controls`: the keyboard
+/// and the mouse drive local index 0, gamepad k (in connection order) drives local index k. Its local co-op keys send
+/// `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave`.
+///
+/// # Panics
+///
+/// When it is added, if og-brawler's local co-op key names cannot be read or one has no `LOCAL_COOP_KEY_TABLE` entry.
 pub struct DeviceControlsPlugin;
 
 impl Plugin for DeviceControlsPlugin {
     fn build(&self, app: &mut App) {
+        let keys = Peer::local_coop_key_names()
+            .map_err(|error| format!("og-brawler's local co-op key names: {error}"))
+            .and_then(|names| LocalCoopKeys::of(names, &LOCAL_COOP_KEY_TABLE))
+            .unwrap_or_else(|message| {
+                log::error!(target: crate::LOG_TARGET, "[OgBevy.LocalCoopKeys] {message}");
+                panic!("DeviceControlsPlugin: {message}")
+            });
+        log::info!(
+            target: crate::LOG_TARGET,
+            "[OgBevy.LocalCoopKeys] add={:?} remove={:?}",
+            keys.add,
+            keys.remove
+        );
         app.init_resource::<LocalControls>()
             .init_resource::<LocalPlayers>()
+            .init_resource::<GamepadConnectionOrder>()
+            .insert_resource(keys)
+            .add_message::<GamepadConnectionEvent>()
             .add_message::<CursorMoved>()
             .add_message::<CursorLeft>()
+            .add_message::<RequestLocalPlayerJoin>()
+            .add_message::<RequestLocalPlayerLeave>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Controls.after(InputSystems))
-            .add_systems(PreUpdate, read_devices.in_set(OgBrawlerSystems::Controls));
+            .add_systems(
+                PreUpdate,
+                (read_devices, request_local_players).in_set(OgBrawlerSystems::Controls),
+            );
     }
 }
 
@@ -61,7 +191,7 @@ impl Plugin for DeviceControlsPlugin {
 pub struct DeviceFrame {
     /// The keyboard and mouse, when the app has them.
     pub primary: Option<PrimaryDevices>,
-    /// The gamepads, in entity order.
+    /// The gamepads, in connection order.
     pub gamepads: Vec<GamepadDevices>,
 }
 
@@ -137,7 +267,11 @@ impl DeviceFrame {
             left_stick: gamepad.map_or([0.0, 0.0], |gamepad| gamepad.left_stick.to_array()),
             right_stick: gamepad.map_or([0.0, 0.0], |gamepad| gamepad.right_stick.to_array()),
             look: primary.map_or([0.0, 0.0], |primary| primary.motion.to_array()),
-            cursor: primary.and_then(|primary| primary.cursor),
+            cursor: self
+                .primary
+                .as_ref()
+                .filter(|_| MOUSE_AIM_PROJECTION.reaches(local_index))
+                .and_then(|primary| primary.cursor),
             left_attack: primary.is_some_and(|primary| primary.attacks[0])
                 || gamepad.is_some_and(|gamepad| gamepad.attacks[0]),
             right_attack: primary.is_some_and(|primary| primary.attacks[1])
@@ -148,6 +282,23 @@ impl DeviceFrame {
                 || gamepad.is_some_and(|gamepad| gamepad.block_look_pressed),
             scheme: primary.and_then(|primary| primary.scheme_pressed),
         }
+    }
+}
+
+fn request_local_players(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    coop: Res<LocalCoopKeys>,
+    mut joins: MessageWriter<RequestLocalPlayerJoin>,
+    mut leaves: MessageWriter<RequestLocalPlayerLeave>,
+) {
+    let Some(keys) = keys else {
+        return;
+    };
+    if keys.just_pressed(coop.add) {
+        joins.write(RequestLocalPlayerJoin);
+    }
+    if keys.just_pressed(coop.remove) {
+        leaves.write(RequestLocalPlayerLeave);
     }
 }
 
@@ -192,6 +343,8 @@ fn read_devices(
     host: Option<Res<HostCameraLend>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     gamepads: Query<(Entity, &Gamepad)>,
+    mut connections: MessageReader<GamepadConnectionEvent>,
+    mut order: ResMut<GamepadConnectionOrder>,
     local_players: Res<LocalPlayers>,
     mut controls: ResMut<LocalControls>,
 ) {
@@ -219,12 +372,17 @@ fn read_devices(
             cursor: cursor_of(*cursor, windows.single().ok(), host.as_deref(), &cameras),
         }
     });
-    let mut sorted: Vec<(Entity, &Gamepad)> = gamepads.iter().collect();
-    sorted.sort_by_key(|&(entity, _)| entity);
+    for event in connections.read() {
+        order.note(event);
+    }
+    let present: Vec<Entity> = gamepads.iter().map(|(entity, _)| entity).collect();
+    // ⛔G-05  docs/BevyOgBrawler-guards.md
     let frame = DeviceFrame {
         primary,
-        gamepads: sorted
+        gamepads: order
+            .ordered(&present)
             .into_iter()
+            .filter_map(|entity| gamepads.get(entity).ok())
             .map(|(_, gamepad)| gamepad_devices(gamepad))
             .collect(),
     };

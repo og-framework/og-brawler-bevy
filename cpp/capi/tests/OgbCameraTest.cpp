@@ -217,25 +217,82 @@ TEST_CASE("OgbCamera.TheEyeIsUnrealsSpringArmEndAtFourCorners", "[ogb]")
 	}
 }
 
-TEST_CASE("OgbCamera.TheRigSeedsAtTheIsoRotationAndGivesTheVerticalFovOfUnrealsHorizontalOne", "[ogb]")
+TEST_CASE("OgbCamera.TheDirectorSeedsAtTheIsoRotationAndGivesTheVerticalFovOfUnrealsHorizontalOne", "[ogb]")
 {
-	ogbCamera::Rig rig;
+	ogbCamera::Camera camera;
 	const ogbCamera::Settings settings;
-	ogbCamera::Input input;
-	input.deltaSeconds = 1.f / 60.f;
-	input.aspect = 16.f / 9.f;
-	const ogbCamera::View view = rig.step(settings, input, [](const glm::vec3&, const glm::vec3&) { return std::optional<float>(); });
-	CHECK(rig.seeded());
-	CHECK(view.viewPitchDeg == 60.f);
-	CHECK(view.viewYawDeg == 0.f);
-	CHECK(view.boomLengthMetres == 25.f);
+	ogbCamera::LocalBrawler brawler;
+	brawler.simId = 7u;
+	brawler.root = glm::vec3(2.f, 1.f, -3.f);
+	const float aspect = 16.f / 9.f;
+	std::uint32_t sweeps = 0u;
+	const auto noHit = [&sweeps](const glm::vec3&, const glm::vec3&)
+	{
+		++sweeps;
+		return std::optional<float>();
+	};
+	CHECK_FALSE(camera.step(settings, 1.f / 60.f, aspect, {}, noHit).has_value());
+	const std::optional<ogbCamera::View> view = camera.step(settings, 1.f / 60.f, aspect, { brawler }, noHit);
+	REQUIRE(view.has_value());
+	CHECK(view->mode == ogbCamera::CameraView::Solo);
+	CHECK(view->simId == 7u);
+	CHECK(std::abs(view->viewPitchDeg - 60.f) <= 1.e-4f);
+	CHECK(std::abs(view->viewYawDeg) <= 1.e-4f);
+	CHECK(std::abs(view->boomLengthMetres - 25.f) <= 1.e-5f);
+	CHECK(std::abs(glm::length(view->eye - brawler.root) - 25.f) <= 1.e-3f);
 	const float expectedHorizontal = dAttackCameraBehaviour::horizontalFovDeg(
-		dAttackCameraBehaviour::fovAtPitch(60.f, 60.f, settings.orbit), settings.orbit.fovAxis, input.aspect);
-	CHECK(view.horizontalFovDeg == expectedHorizontal);
-	const double halfVertical = static_cast<double>(view.verticalFovRadians) * 0.5;
-	const double horizontalDeg = 2.0 * std::atan(std::tan(halfVertical) * static_cast<double>(input.aspect)) * 180.0 / kPi;
+		dAttackCameraBehaviour::fovAtPitch(60.f, 60.f, settings.director.orbit), settings.director.orbit.fovAxis, aspect);
+	CHECK(std::abs(view->horizontalFovDeg - expectedHorizontal) <= 1.e-4f);
+	CHECK(std::abs(view->horizontalFovDeg - 65.810f) <= 1.e-3f);
+	const double halfVertical = static_cast<double>(view->verticalFovRadians) * 0.5;
+	const double horizontalDeg = 2.0 * std::atan(std::tan(halfVertical) * static_cast<double>(aspect)) * 180.0 / kPi;
 	CHECK(std::abs(horizontalDeg - static_cast<double>(expectedHorizontal)) <= 0.01);
-	CHECK_FALSE(view.collided);
+	CHECK_FALSE(view->collided);
+	CHECK_FALSE(view->blending);
+	CHECK_FALSE(view->reseeded);
+	CHECK(sweeps == 1u);
+}
+
+TEST_CASE("OgbCamera.TheSweepShortensASettledSoloArmAndNeverTouchesTheSharedCamera", "[ogb]")
+{
+	ogbCamera::Camera camera;
+	const ogbCamera::Settings settings;
+	ogbCamera::LocalBrawler first;
+	first.simId = 3u;
+	first.root = glm::vec3(0.f, 1.f, 0.f);
+	ogbCamera::LocalBrawler second = first;
+	second.simId = 4u;
+	second.root = glm::vec3(6.f, 1.f, 2.f);
+	std::uint32_t sweeps = 0u;
+	const auto halfway = [&sweeps](const glm::vec3&, const glm::vec3&)
+	{
+		++sweeps;
+		return std::optional<float>(0.5f);
+	};
+	const std::optional<ogbCamera::View> solo = camera.step(settings, 1.f / 60.f, 16.f / 9.f, { first }, halfway);
+	REQUIRE(solo.has_value());
+	CHECK(solo->collided);
+	CHECK(std::abs(solo->boomLengthMetres - 12.5f) <= 1.e-4f);
+	CHECK(std::abs(glm::length(solo->eye - first.root) - 12.5f) <= 1.e-3f);
+	CHECK(std::abs(glm::length(solo->desiredEye - first.root) - 25.f) <= 1.e-3f);
+	CHECK(sweeps == 1u);
+	for (int frame = 0; frame < 40; ++frame)
+	{
+		const std::optional<ogbCamera::View> shared = camera.step(settings, 1.f / 60.f, 16.f / 9.f, { first, second }, halfway);
+		REQUIRE(shared.has_value());
+		CHECK(shared->mode == ogbCamera::CameraView::Shared);
+		CHECK(shared->simId == 0u);
+		CHECK_FALSE(shared->collided);
+		CHECK(shared->eye == shared->desiredEye);
+	}
+	CHECK(sweeps == 1u);
+	const std::optional<ogbCamera::View> back = camera.step(settings, 1.f / 60.f, 16.f / 9.f, { first }, halfway);
+	REQUIRE(back.has_value());
+	CHECK(back->mode == ogbCamera::CameraView::Solo);
+	CHECK(back->reseeded);
+	CHECK(back->blending);
+	CHECK_FALSE(back->collided);
+	CHECK(sweeps == 1u);
 }
 
 TEST_CASE("OgbCamera.WalkingUpASlopeWithTheBoomBehindTheBrawlerTheEyeNeverEndsInsideTheTerrain", "[ogb]")

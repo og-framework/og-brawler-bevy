@@ -20,6 +20,8 @@ pub enum KeyName {
     D,
     LeftShift,
     Digit(u8),
+    Tab,
+    End,
 }
 
 impl KeyName {
@@ -30,12 +32,54 @@ impl KeyName {
             "S" => KeyName::S,
             "D" => KeyName::D,
             "LeftShift" => KeyName::LeftShift,
+            "Tab" => KeyName::Tab,
+            "End" => KeyName::End,
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 KeyName::Digit(digit.as_bytes()[0] - b'0')
             }
             _ => return None,
         })
     }
+}
+
+/// A synthetic gamepad's button: the buttons `bevy_og_brawler`'s device map reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadButton {
+    RightTrigger,
+    RightTrigger2,
+    LeftTrigger,
+    North,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+}
+
+impl PadButton {
+    fn parse(word: &str) -> Option<PadButton> {
+        Some(match word {
+            "RightTrigger" => PadButton::RightTrigger,
+            "RightTrigger2" => PadButton::RightTrigger2,
+            "LeftTrigger" => PadButton::LeftTrigger,
+            "North" => PadButton::North,
+            "DPadUp" => PadButton::DPadUp,
+            "DPadDown" => PadButton::DPadDown,
+            "DPadLeft" => PadButton::DPadLeft,
+            "DPadRight" => PadButton::DPadRight,
+            _ => return None,
+        })
+    }
+}
+
+/// What a script does to its synthetic gamepad.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PadAction {
+    /// Connects it, after the script's lower-numbered pads.
+    Connect,
+    /// Sets a stick: x right, y up, each -1 to 1.
+    Stick { right: bool, x: f32, y: f32 },
+    /// Presses or releases a button.
+    Button { button: PadButton, down: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,6 +96,7 @@ pub enum Command {
     MouseButton { right: bool, down: bool },
     Cursor { x: f32, y: f32 },
     Look { dx: f32, dy: f32 },
+    Pad { pad: u8, action: PadAction },
 }
 
 impl Command {
@@ -63,6 +108,7 @@ impl Command {
                 | Command::MouseButton { .. }
                 | Command::Cursor { .. }
                 | Command::Look { .. }
+                | Command::Pad { .. }
         )
     }
 }
@@ -150,10 +196,45 @@ impl Script {
                 ["leave_local"] if !local => Command::LeaveLocal,
                 ["quit"] if !local => Command::Quit,
                 ["key", name, down] if !local => Command::Key {
-                    key: KeyName::parse(name)
-                        .ok_or_else(|| bad("the key is not W, A, S, D, LeftShift or a digit"))?,
+                    key: KeyName::parse(name).ok_or_else(|| {
+                        bad("the key is not W, A, S, D, LeftShift, Tab, End or a digit")
+                    })?,
                     down: state(down)?,
                 },
+                ["pad", pad, action @ ..] if !local => {
+                    let pad: u8 = pad
+                        .parse()
+                        .ok()
+                        .filter(|pad| *pad < LOCAL_PLAYERS)
+                        .ok_or_else(|| bad("the pad is not 0 to 3"))?;
+                    let action = match action {
+                        ["connect"] => PadAction::Connect,
+                        ["stick", side @ ("left" | "right"), x, y] => {
+                            let (x, y) = pair(x, y)?;
+                            if x.abs() > 1.0 || y.abs() > 1.0 {
+                                return Err(bad("a stick axis is -1 to 1"));
+                            }
+                            PadAction::Stick {
+                                right: *side == "right",
+                                x,
+                                y,
+                            }
+                        }
+                        ["button", name, down] => PadAction::Button {
+                            button: PadButton::parse(name).ok_or_else(|| {
+                                bad("the pad button is not one the device map reads")
+                            })?,
+                            down: state(down)?,
+                        },
+                        _ => {
+                            return Err(bad(
+                                "expected '<tick> pad <k> connect', '<tick> pad <k> stick left|right <x> <y>' \
+                                 or '<tick> pad <k> button <B> down|up'",
+                            ));
+                        }
+                    };
+                    Command::Pad { pad, action }
+                }
                 ["mouse", button @ ("left" | "right"), down] if !local => Command::MouseButton {
                     right: *button == "right",
                     down: state(down)?,
@@ -171,7 +252,8 @@ impl Script {
                         "expected '<tick> [local <i>] move <x> <z>', '<tick> [local <i>] idle', \
                          '<tick> [local <i>] attack left|right <x> <z>', '<tick> [local <i>] guard <x> <z>', \
                          '<tick> join_local', '<tick> leave_local', '<tick> quit', '<tick> key <K> down|up', \
-                         '<tick> mouse left|right down|up', '<tick> cursor <x> <y>' or '<tick> look <dx> <dy>'",
+                         '<tick> mouse left|right down|up', '<tick> cursor <x> <y>', '<tick> look <dx> <dy>' \
+                         or '<tick> pad <k> ...'",
                     ));
                 }
             };
@@ -251,7 +333,8 @@ pub fn input_of(command: Command) -> Option<(u8, ScriptedInput)> {
         | Command::Key { .. }
         | Command::MouseButton { .. }
         | Command::Cursor { .. }
-        | Command::Look { .. } => None,
+        | Command::Look { .. }
+        | Command::Pad { .. } => None,
     }
 }
 
@@ -366,6 +449,14 @@ mod tests {
             ("0 guard 1", 1),
             ("0 guard 2 0", 1),
             ("0 guard 0 0 1", 1),
+            ("0 pad 4 connect", 1),
+            ("0 local 1 pad 1 connect", 1),
+            ("0 pad 0 plug", 1),
+            ("0 pad 0 stick middle 0 0", 1),
+            ("0 pad 0 stick left 1.5 0", 1),
+            ("0 pad 0 stick left 0 nan", 1),
+            ("0 pad 0 button South down", 1),
+            ("0 pad 0 button North pressed", 1),
         ] {
             let error = Script::parse(text).unwrap_err();
             assert!(
@@ -408,6 +499,73 @@ mod tests {
         assert!(script.has_device_steps());
         assert!(commands.iter().all(|command| input_of(*command).is_none()));
         assert!(!Script::parse("0 move 1 0\n").unwrap().has_device_steps());
+    }
+
+    #[test]
+    fn the_local_coop_keys_and_the_synthetic_pads_parse_as_device_commands() {
+        let script = Script::parse(
+            "0 pad 0 connect
+1 pad 1 connect
+2 key Tab down
+3 key Tab up
+4 pad 1 stick left -0.5 1
+             5 pad 0 stick right 1 0
+6 pad 1 button RightTrigger2 down
+7 key End down
+",
+        )
+        .unwrap();
+        assert!(script.has_device_steps());
+        let commands: Vec<Command> = script.steps().iter().map(|step| step.command).collect();
+        assert_eq!(
+            commands,
+            [
+                Command::Pad {
+                    pad: 0,
+                    action: PadAction::Connect
+                },
+                Command::Pad {
+                    pad: 1,
+                    action: PadAction::Connect
+                },
+                Command::Key {
+                    key: KeyName::Tab,
+                    down: true
+                },
+                Command::Key {
+                    key: KeyName::Tab,
+                    down: false
+                },
+                Command::Pad {
+                    pad: 1,
+                    action: PadAction::Stick {
+                        right: false,
+                        x: -0.5,
+                        y: 1.0
+                    }
+                },
+                Command::Pad {
+                    pad: 0,
+                    action: PadAction::Stick {
+                        right: true,
+                        x: 1.0,
+                        y: 0.0
+                    }
+                },
+                Command::Pad {
+                    pad: 1,
+                    action: PadAction::Button {
+                        button: PadButton::RightTrigger2,
+                        down: true
+                    }
+                },
+                Command::Key {
+                    key: KeyName::End,
+                    down: true
+                },
+            ]
+        );
+        assert!(commands.iter().all(|command| input_of(*command).is_none()));
     }
 
     #[test]

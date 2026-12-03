@@ -118,6 +118,9 @@ static_assert(OGB_POSE_FRAME_LOCAL == brawlerPresentation::kPoseFlagLocal
 		&& OGB_POSE_FRAME_SUPPORTED == brawlerPresentation::kPoseFlagSupported
 		&& OGB_POSE_FRAME_FROZEN == brawlerPresentation::kPoseFlagFrozen,
 	"OGB_POSE_FRAME_* are og-brawler's BrawlerPoseFrame flags, bit for bit");
+static_assert(OGB_CAMERA_SOLO == static_cast<uint32_t>(brawlerControlsHud::CameraView::Solo) + 1u
+		&& OGB_CAMERA_SHARED == static_cast<uint32_t>(brawlerControlsHud::CameraView::Shared) + 1u,
+	"OGB_CAMERA_SOLO and OGB_CAMERA_SHARED are og-brawler's CameraView values plus one; OGB_CAMERA_NONE is no view");
 static_assert(OGB_FOV_AXIS_HORIZONTAL == static_cast<uint32_t>(dAttackCameraBehaviour::FovAxis::Horizontal)
 		&& OGB_FOV_AXIS_SHORTER == static_cast<uint32_t>(dAttackCameraBehaviour::FovAxis::Shorter),
 	"OGB_FOV_AXIS_* are og-brawler's FovAxis values, the og.cam.fovAxis console values");
@@ -823,9 +826,10 @@ struct ogb_peer
 	std::size_t                                vizVolumes = 0u;
 	ogbPresent::VizInputCounts                 vizInputs;
 	ogbCamera::Settings                        cameraSettings;
-	std::array<ogbCamera::Rig, OGB_MAX_LOCAL_PLAYERS> cameraRigs{};
-	std::array<uint64_t, OGB_MAX_LOCAL_PLAYERS> cameraFrame{};
-	std::array<ogb_camera_view, OGB_MAX_LOCAL_PLAYERS> cameraViews{};
+	ogbCamera::Camera                          camera;
+	uint64_t                                   cameraFrame = 0u;
+	ogb_camera_view                            cameraView{};
+	std::vector<ogbCamera::LocalBrawler>       cameraBrawlers;
 	std::array<std::optional<glm::vec3>, OGB_MAX_LOCAL_PLAYERS> cameraForward{};
 	std::optional<QueryVolumeId>               cameraProbe;
 	float                                      cameraProbeRadius = 0.f;
@@ -1081,6 +1085,20 @@ void sweepControls(ogb_peer& peer)
 	std::erase_if(peer.controls, [&listed](const auto& controls) { return listed.count(controls.first) == 0u; });
 }
 
+void clearDepartedLocalInput(ogb_peer& peer,
+	const std::array<brawlerLocalPlayers::LocalPlayer, brawlerLocalPlayers::kLocalPlayerCount>& before)
+{
+	for (std::size_t index = 0u; index < before.size() && index < OGB_MAX_LOCAL_PLAYERS; ++index)
+	{
+		if (before[index].state == brawlerLocalPlayers::State::Live
+			&& peer.localPlayers.players()[index].state != brawlerLocalPlayers::State::Live)
+		{
+			peer.scriptedAim[index].reset();
+			peer.scriptedInput[index].reset();
+		}
+	}
+}
+
 void serviceClientFrame(ogb_peer& peer)
 {
 	const std::array<brawlerLocalPlayers::LocalPlayer, brawlerLocalPlayers::kLocalPlayerCount> before = peer.localPlayers.players();
@@ -1088,6 +1106,7 @@ void serviceClientFrame(ogb_peer& peer)
 	takeLocalPlayerRefusals(peer, steadySeconds());
 	listLocalPlayers(peer);
 	logLocalPlayerChanges(before, peer.localPlayers);
+	clearDepartedLocalInput(peer, before);
 	sweepControls(peer);
 	if (peer.phase == OGB_PHASE_OPENED)
 	{
@@ -1519,12 +1538,12 @@ const brawlerModel::BrawlerModel& sharedBrawlerModel()
 
 ogb_camera_settings cameraSettingsRecord(const ogbCamera::Settings& settings)
 {
-	const dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.orbit;
+	const dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.director.orbit;
 	ogb_camera_settings record{};
 	record.struct_size = sizeof(ogb_camera_settings);
 	record.abi_version = OGB_ABI_VERSION;
-	record.iso_pitch_deg = settings.isoPitchDeg;
-	record.iso_yaw_deg = settings.isoYawDeg;
+	record.iso_pitch_deg = settings.director.iso.pitchDeg;
+	record.iso_yaw_deg = settings.director.iso.yawDeg;
 	record.mouse_degrees_per_unit = orbit.mouseDegreesPerUnit;
 	record.stick_deadzone = orbit.stickDeadzone;
 	record.stick_exponent = orbit.stickExponent;
@@ -1537,7 +1556,7 @@ ogb_camera_settings cameraSettingsRecord(const ogbCamera::Settings& settings)
 	record.dominance_ratio = orbit.dominanceRatio;
 	record.vertical_intent_deg_per_sec = orbit.verticalIntentDegPerSec;
 	record.vertical_holdoff_seconds = orbit.verticalHoldoffSeconds;
-	record.invert_mouse_x = settings.invertMouseX ? 1u : 0u;
+	record.invert_mouse_x = settings.director.invertMouseX ? 1u : 0u;
 	record.invert_mouse_y = orbit.invertMouseY ? 1u : 0u;
 	record.invert_stick_y = orbit.invertStickY ? 1u : 0u;
 	record.mouse_sens = orbit.mouseSens;
@@ -1582,9 +1601,9 @@ std::optional<ogbCamera::Settings> cameraSettingsOf(const ogb_camera_settings& r
 		|| !(record.fov_deg_at_horizon > 0.f && record.fov_deg_at_horizon < 180.f) || !(record.stick_deadzone >= 0.f && record.stick_deadzone < 1.f))
 		return std::nullopt;
 	ogbCamera::Settings settings;
-	dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.orbit;
-	settings.isoPitchDeg = record.iso_pitch_deg;
-	settings.isoYawDeg = record.iso_yaw_deg;
+	dAttackCameraBehaviour::OrbitCameraSettings& orbit = settings.director.orbit;
+	settings.director.iso.pitchDeg = record.iso_pitch_deg;
+	settings.director.iso.yawDeg = record.iso_yaw_deg;
 	orbit.mouseDegreesPerUnit = record.mouse_degrees_per_unit;
 	orbit.stickDeadzone = record.stick_deadzone;
 	orbit.stickExponent = record.stick_exponent;
@@ -1597,7 +1616,7 @@ std::optional<ogbCamera::Settings> cameraSettingsOf(const ogb_camera_settings& r
 	orbit.dominanceRatio = record.dominance_ratio;
 	orbit.verticalIntentDegPerSec = record.vertical_intent_deg_per_sec;
 	orbit.verticalHoldoffSeconds = record.vertical_holdoff_seconds;
-	settings.invertMouseX = record.invert_mouse_x != 0u;
+	settings.director.invertMouseX = record.invert_mouse_x != 0u;
 	orbit.invertMouseY = record.invert_mouse_y != 0u;
 	orbit.invertStickY = record.invert_stick_y != 0u;
 	orbit.mouseSens = record.mouse_sens;
@@ -1619,11 +1638,12 @@ std::optional<ogbCamera::Settings> cameraSettingsOf(const ogb_camera_settings& r
 	return settings;
 }
 
-void writeCameraView(const ogbCamera::View& view, uint32_t simId, ogb_camera_view& out)
+void writeCameraView(const ogbCamera::View& view, ogb_camera_view& out)
 {
-	out.mode = OGB_CAMERA_SOLO;
-	out.flags = view.collided ? OGB_CAMERA_COLLIDED : 0u;
-	out.sim_id = simId;
+	out.mode = view.mode == ogbCamera::CameraView::Shared ? OGB_CAMERA_SHARED : OGB_CAMERA_SOLO;
+	out.flags = (view.collided ? OGB_CAMERA_COLLIDED : 0u) | (view.reseeded ? OGB_CAMERA_RESEEDED : 0u)
+		| (view.blending ? OGB_CAMERA_BLENDING : 0u);
+	out.sim_id = view.simId;
 	out.vertical_fov = view.verticalFovRadians;
 	out.horizontal_fov_deg = view.horizontalFovDeg;
 	out.boom_length_metres = view.boomLengthMetres;
@@ -2291,9 +2311,8 @@ extern "C" ogb_status ogb_peer_set_camera_settings(ogb_peer* peer, const ogb_cam
 	if (const ogb_status role = checkClientRole(*peer); role != OGB_OK)
 		return role;
 	peer->cameraSettings = *parsed;
-	for (ogbCamera::Rig& rig : peer->cameraRigs)
-		rig.reset();
-	peer->cameraFrame.fill(0u);
+	peer->camera = ogbCamera::Camera(*parsed);
+	peer->cameraFrame = 0u;
 	return OGB_OK;
 }
 
@@ -2315,71 +2334,78 @@ extern "C" ogb_status ogb_peer_camera(ogb_peer* peer, uint32_t local_index, floa
 		return OGB_BAD_STATE;
 
 	// ⛔G-14  docs/OgbCapi-guards.md
-	if (peer->cameraFrame[local_index] == peer->frames + 1u)
+	if (peer->cameraFrame == peer->frames + 1u)
 	{
-		*out_view = peer->cameraViews[local_index];
+		*out_view = peer->cameraView;
 		return OGB_OK;
 	}
 	ogb_camera_view view{};
 	view.struct_size = sizeof(ogb_camera_view);
 	view.abi_version = OGB_ABI_VERSION;
 	view.mode = OGB_CAMERA_NONE;
-	ogbCamera::Rig& rig = peer->cameraRigs[local_index];
 
-	uint32_t simId = 0u;
-	if (local_index == brawlerLocalPlayers::kPrimaryIndex)
-		simId = peer->ownSimId;
-	else if (const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[local_index];
-			 player.state == brawlerLocalPlayers::State::Live)
-		simId = static_cast<uint32_t>(player.simId);
-
-	std::optional<brawlerPresentation::BrawlerPoseFrame> frame;
-	if (peer->phase == OGB_PHASE_STARTED && simId != 0u)
+	std::vector<ogbCamera::LocalBrawler>& brawlers = peer->cameraBrawlers;
+	brawlers.clear();
+	std::array<std::optional<uint8_t>, OGB_MAX_LOCAL_PLAYERS> listedIndex{};
+	if (peer->phase == OGB_PHASE_STARTED)
 	{
 		const ogsimhoststd::PeerScope scope(peer->context);
 		const auto& poses = peer->host->renderSink().poses();
-		if (const auto pose = poses.find(simId); pose != poses.end() && pose->second.applied)
-			frame = poseFrameFor(*peer, simId, pose->second.position);
+		for (uint8_t index = 0u; index < OGB_MAX_LOCAL_PLAYERS; ++index)
+		{
+			uint32_t simId = 0u;
+			if (index == brawlerLocalPlayers::kPrimaryIndex)
+				simId = peer->ownSimId;
+			// ⛔G-22  docs/OgbCapi-guards.md
+			else if (const brawlerLocalPlayers::LocalPlayer& player = peer->localPlayers.players()[index];
+					 player.state == brawlerLocalPlayers::State::Live)
+				simId = static_cast<uint32_t>(player.simId);
+			if (simId == 0u)
+				continue;
+			const auto pose = poses.find(simId);
+			if (pose == poses.end() || !pose->second.applied)
+				continue;
+			const std::optional<brawlerPresentation::BrawlerPoseFrame> frame = poseFrameFor(*peer, simId, pose->second.position);
+			if (!frame.has_value())
+				continue;
+			ogbCamera::LocalBrawler brawler;
+			brawler.simId = simId;
+			brawler.root = frame->rootPosition;
+			brawler.guardUp = frame->guardUp;
+			brawler.supported = (frame->flags & brawlerPresentation::kPoseFlagSupported) != 0u;
+			if (const auto controls = peer->controls.find(simId); controls != peer->controls.end() && controls->second->driven())
+				brawler.controls = controls->second->takeSoloLookControls();
+			listedIndex[brawlers.size()] = index;
+			brawlers.push_back(brawler);
+		}
 	}
-	if (!frame.has_value())
-	{
-		rig.reset();
-		peer->cameraForward[local_index].reset();
-	}
-	else
+	const ogbCamera::Settings& settings = peer->cameraSettings;
+	std::optional<ogbCamera::View> solved;
 	{
 		const ogsimhoststd::PeerScope scope(peer->context);
-		auto& query = peer->host->runtime().editVizQuery();
-		const ogbCamera::Settings& settings = peer->cameraSettings;
-		if (settings.collisionTest && (!peer->cameraProbe.has_value() || peer->cameraProbeRadius != settings.probeRadiusMetres))
+		solved = peer->camera.step(settings, static_cast<float>(peer->lastFrameSeconds), aspect, brawlers,
+			[&](const glm::vec3& from, const glm::vec3& delta) -> std::optional<float>
 		{
-			peer->cameraProbe = query.registerVolume(QueryVolumeDescriptor{ SphereGeometry{ settings.probeRadiusMetres },
-				collisionCategory::worldOnly, glm::mat4(1.f), collisionCategory::queryRouting }, BodyId{});
-			peer->cameraProbeRadius = settings.probeRadiusMetres;
-		}
-		ogbCamera::Input input;
-		input.pivot = frame->rootPosition;
-		input.guardUp = frame->guardUp;
-		input.supported = (frame->flags & brawlerPresentation::kPoseFlagSupported) != 0u;
-		input.deltaSeconds = static_cast<float>(peer->lastFrameSeconds);
-		input.aspect = aspect;
-		if (const auto controls = peer->controls.find(simId); controls != peer->controls.end() && controls->second->driven())
-		{
-			const brawlerCameraDirector::SoloLookControls look = controls->second->takeSoloLookControls();
-			input.blockLook = look.blockLook;
-			input.lookUnits = look.lookUnits;
-			input.aimStick = look.aimStick;
-		}
-		const ogbCamera::View solved = rig.step(settings, input, [&](const glm::vec3& from, const glm::vec3& delta) -> std::optional<float>
-		{
+			auto& query = peer->host->runtime().editVizQuery();
+			if (!peer->cameraProbe.has_value() || peer->cameraProbeRadius != settings.probeRadiusMetres)
+			{
+				peer->cameraProbe = query.registerVolume(QueryVolumeDescriptor{ SphereGeometry{ settings.probeRadiusMetres },
+					collisionCategory::worldOnly, glm::mat4(1.f), collisionCategory::queryRouting }, BodyId{});
+				peer->cameraProbeRadius = settings.probeRadiusMetres;
+			}
 			const SweepHit hit = query.sweep(*peer->cameraProbe, glm::translate(glm::mat4(1.f), from), delta);
 			return hit.blocked ? std::optional<float>(hit.fraction) : std::nullopt;
 		});
-		writeCameraView(solved, simId, view);
-		peer->cameraForward[local_index] = solved.forward;
 	}
-	peer->cameraViews[local_index] = view;
-	peer->cameraFrame[local_index] = peer->frames + 1u;
+	peer->cameraForward.fill(std::nullopt);
+	if (solved.has_value())
+	{
+		writeCameraView(*solved, view);
+		for (std::size_t listed = 0u; listed < brawlers.size(); ++listed)
+			peer->cameraForward[*listedIndex[listed]] = solved->forward;
+	}
+	peer->cameraView = view;
+	peer->cameraFrame = peer->frames + 1u;
 	*out_view = view;
 	return OGB_OK;
 }

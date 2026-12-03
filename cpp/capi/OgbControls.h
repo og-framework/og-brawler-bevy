@@ -233,10 +233,11 @@ private:
 inline glm::vec3 mouseAimOnPresentedGround(const std::optional<CursorRay>& ray, const std::optional<glm::vec3>& planePoint,
 	const std::optional<glm::vec3>& groundUp)
 {
-	if (!ray.has_value() || !planePoint.has_value())
+	if (!planePoint.has_value())
 		return glm::vec3(0.f, 0.f, 0.f);
-	return brawlerInputCollection::mouseAimOnGround<brawlerInputCollection::SimAimFrame>(ray->origin, ray->direction,
-		glm::dvec3(*planePoint), groundUp);
+	const CursorRay found = ray.value_or(CursorRay{});
+	return brawlerInputCollection::mouseAimFromCursorRay<brawlerInputCollection::SimAimFrame>(ray.has_value(), found.origin,
+		found.direction, glm::dvec3(*planePoint), groundUp);
 }
 
 LocalControls* localControlsOf(ogb_peer* peer, uint32_t localIndex);

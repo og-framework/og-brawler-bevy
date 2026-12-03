@@ -15,8 +15,9 @@ pub use camera_lend::{
 };
 pub use controls::{
     ATTACK_BUTTONS, BLOCK_LOOK_KEY, DPAD_BUTTONS, DeviceControlsPlugin, DeviceFrame,
-    GAMEPAD_ATTACK_BUTTONS, GAMEPAD_BLOCK_LOOK_BUTTON, GAMEPAD_HOLD_GUARD_BUTTON, GamepadDevices,
-    HOLD_GUARD_KEY, MOVE_KEYS, PrimaryDevices, SCHEME_KEYS,
+    GAMEPAD_ATTACK_BUTTONS, GAMEPAD_BLOCK_LOOK_BUTTON, GAMEPAD_HOLD_GUARD_BUTTON,
+    GamepadConnectionOrder, GamepadDevices, HOLD_GUARD_KEY, LOCAL_COOP_KEY_TABLE, LocalCoopKeys,
+    MOUSE_AIM_PROJECTION, MOVE_KEYS, MouseAimProjection, PrimaryDevices, SCHEME_KEYS,
 };
 pub use render::{BrawlerRenderAssets, BrawlerRenderPlugin, TerrainChunkMesh};
 pub use terrain::BrawlerTerrain;
@@ -62,10 +63,10 @@ impl OgBrawlerPlugin {
 pub enum OgBrawlerSystems {
     /// Writes `LocalControls` from the devices, after Bevy's `InputSystems` and before `Frame`.
     Controls,
-    /// Sends the local-player requests, posts the local inputs, runs the peer's frame, starts its session once it can
-    /// and refreshes `LocalPlayers`.
+    /// Sends the local-player requests, posts the local inputs, runs the peer's frame, starts its session once it can,
+    /// refreshes `LocalPlayers`, clears a departed player's scripted input and reads `LocalPlayerNotice`.
     Frame,
-    /// Writes the solo camera's pose into `LentCameraPose`, after `Frame` and before `Lend`.
+    /// Writes the director's camera pose into `LentCameraPose`, after `Frame` and before `Lend`.
     Camera,
     /// Writes the lent pose into the host's camera, after `Frame`.
     Lend,
@@ -187,6 +188,22 @@ impl LocalPlayers {
         self.players
             .iter()
             .filter(|player| player.state == LocalPlayerState::Live)
+    }
+}
+
+/// The client's local-player notice as of its last frame (the local-player limit or a full session), for a HUD.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalPlayerNotice {
+    /// The text to show now; `None` while there is none.
+    pub text: Option<String>,
+}
+
+impl LocalPlayerNotice {
+    /// Holds `now`; whether it is a new text to log.
+    fn note(&mut self, now: Option<String>) -> bool {
+        let new = now.is_some() && now != self.text;
+        self.text = now;
+        new
     }
 }
 
@@ -363,6 +380,7 @@ impl Plugin for OgBrawlerPlugin {
             .init_resource::<LocalControls>()
             .init_resource::<LocalPlayers>()
             .init_resource::<BrawlerEntities>()
+            .init_resource::<LocalPlayerNotice>()
             .add_message::<RequestLocalPlayerJoin>()
             .add_message::<RequestLocalPlayerLeave>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Frame)
@@ -382,7 +400,7 @@ impl Plugin for OgBrawlerPlugin {
             .configure_sets(Last, OgBrawlerSystems::Stop)
             .add_systems(
                 PreUpdate,
-                (stream_terrain, drive_peer)
+                (stream_terrain, drive_peer, read_local_player_notice)
                     .chain()
                     .in_set(OgBrawlerSystems::Frame),
             )
@@ -418,14 +436,14 @@ fn stream_terrain(
 /// What the host posts for its local players each frame: the scripted inputs and the device controls.
 #[derive(SystemParam)]
 struct LocalPosts<'w> {
-    inputs: Res<'w, LocalScriptedInputs>,
+    inputs: ResMut<'w, LocalScriptedInputs>,
     controls: Res<'w, LocalControls>,
 }
 
 fn drive_peer(
     peer: Option<NonSendMut<BrawlerPeer>>,
     time: Res<Time<Real>>,
-    posts: LocalPosts,
+    mut posts: LocalPosts,
     mut joins: MessageReader<RequestLocalPlayerJoin>,
     mut leaves: MessageReader<RequestLocalPlayerLeave>,
     mut status: ResMut<PeerStatus>,
@@ -439,6 +457,10 @@ fn drive_peer(
     let Some(mut peer) = peer else {
         return;
     };
+    let live_before: Vec<u8> = local_players
+        .live()
+        .map(|player| player.local_index)
+        .collect();
     let frame = Frame {
         delta: time.delta(),
         requests: &requests,
@@ -446,6 +468,52 @@ fn drive_peer(
         controls: &posts.controls,
     };
     drive(&mut peer.peer, &frame, &mut status, &mut local_players);
+    // ⛔G-06  docs/BevyOgBrawler-guards.md
+    clear_departed(&live_before, &local_players, &mut posts.inputs);
+}
+
+fn clear_departed(live_before: &[u8], now: &LocalPlayers, inputs: &mut LocalScriptedInputs) {
+    for &local_index in live_before {
+        let still_live = now
+            .get(local_index)
+            .is_some_and(|player| player.state == LocalPlayerState::Live);
+        let Some(slot) = inputs.players.get_mut(usize::from(local_index)) else {
+            continue;
+        };
+        if still_live || slot.is_none() {
+            continue;
+        }
+        *slot = None;
+        log::info!(
+            target: LOG_TARGET,
+            "[OgBevy.LocalPlayer] index={local_index} left Live: its scripted input is cleared"
+        );
+    }
+}
+
+fn read_local_player_notice(
+    peer: Option<NonSend<BrawlerPeer>>,
+    mut status: ResMut<PeerStatus>,
+    mut notice: ResMut<LocalPlayerNotice>,
+) {
+    let Some(peer) = peer else {
+        return;
+    };
+    if status.role != Role::Client || !matches!(status.phase, Phase::Opened | Phase::Started) {
+        return;
+    }
+    match peer.peer.local_player_notice() {
+        Ok(now) => {
+            if notice.note(now) {
+                log::info!(
+                    target: LOG_TARGET,
+                    "[LocalPlayer.Notice] {}",
+                    notice.text.as_deref().unwrap_or_default()
+                );
+            }
+        }
+        Err(error) => status.fail(error, "local_player_notice"),
+    }
 }
 
 struct Frame<'a> {
@@ -1088,6 +1156,40 @@ mod tests {
             [0, 1]
         );
         assert_eq!(players.get(2), None);
+    }
+
+    #[test]
+    fn a_player_that_leaves_live_has_its_scripted_input_cleared_and_the_others_keep_theirs() {
+        let mut inputs = inputs_for(&[0, 1, 2]);
+        let now = LocalPlayers {
+            players: vec![
+                player(0, LocalPlayerState::Live, Some(1)),
+                player(1, LocalPlayerState::Leaving, Some(4)),
+                player(2, LocalPlayerState::Live, Some(5)),
+            ],
+        };
+        clear_departed(&[0, 1, 2], &now, &mut inputs);
+        assert!(inputs.players[0].is_some());
+        assert!(inputs.players[1].is_none());
+        assert!(inputs.players[2].is_some());
+        inputs.players[3] = Some(ScriptedInput::default());
+        clear_departed(&[0, 2], &now, &mut inputs);
+        assert!(
+            inputs.players[3].is_some(),
+            "an index that was not Live keeps what the host set"
+        );
+    }
+
+    #[test]
+    fn a_notice_is_new_once_per_text_and_again_after_it_went_away() {
+        let mut notice = LocalPlayerNotice::default();
+        assert!(!notice.note(None));
+        assert!(notice.note(Some("limit".to_owned())));
+        assert!(!notice.note(Some("limit".to_owned())));
+        assert!(notice.note(Some("full".to_owned())));
+        assert!(!notice.note(None));
+        assert_eq!(notice.text, None);
+        assert!(notice.note(Some("full".to_owned())));
     }
 
     fn entry(sim_id: u32, local_index: Option<u8>) -> BrawlerEntry {

@@ -2,7 +2,7 @@
 # The C ABI's guards
 
 Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
-`cpp/capi/BrawlerBevyTraits.h`; the camera headers, `cpp/capi/OgbCamera.h` and `cpp/capi/OrbitCameraView.h`, have none; `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so has `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`). Each has a tag at its site. Ids are never reused.
+`cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so has `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`). Each has a tag at its site. Ids are never reused.
 
 ## G-01 — one `SimulatableOwnerTraits<SimulatableBrawler>` per program
 
@@ -136,19 +136,21 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   back gets another position.
 - **What catches it:** `OgbWorld.Session.AtAnAnchorAClientDropsOntoTheTerrainAndPosesComeOutInWorldMetres`.
 
-## G-14 — `ogb_peer_camera` steps a local player's camera once per peer frame
+## G-14 — `ogb_peer_camera` steps the client's camera once per peer frame
 
 - **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_camera`, the test of `cameraFrame` against the peer's frame count.
-- **Prohibition:** do not remove the per-frame cache, and do not step a rig from anywhere but this one call. A second
-  call for the same local player in the same peer frame returns the first call's view, at the first call's aspect.
-- **Consequence:** `dAttackCameraBehaviour::integrate` advances its state by the delta it is given (the peer's last frame
-  period, `OgbCamera-rationale.md` §5). Without the cache, a host that asks twice in one frame (two systems, or two
-  viewports) steps the camera twice by one frame's delta: its return to the target pitch, its frame-up return and its
-  slope-yaw ease run at twice their rates, and its sweep runs twice.
-- **Not seen failing:** with no look input yet (task 17), the rig sits at its seeded rotation in the tests' walks, so a
-  second step changes nothing a test can see. Task 17's look input makes a double step visible.
-- **What breaks if it moves:** `ogb_peer_set_camera_settings` clears the cache (`cameraFrame`) and resets the rigs, so new
-  settings take effect at the next call, in the same frame too.
+- **Prohibition:** do not remove the per-frame cache, and do not step the director from anywhere but this one call. A
+  second call in the same peer frame, for any local index, returns the first call's view, at the first call's aspect.
+- **Consequence:** the director integrates every rig and moves the shared camera and the blend by the delta it is given
+  (the peer's last frame period, `OgbCamera-rationale.md` §1). Without the cache, a host that asks twice in one frame
+  (two systems, or one call per local index) steps them twice by one frame's delta: the return to the target pitch, the
+  frame-up return, the slope-yaw ease, the group follow and the 0.25 s blend run at twice their rates, and the sweep
+  runs twice. Each call also takes the players' look input (`takeSoloLookControls`), so a second step would see none.
+- **Not seen failing:** with no look input, the rig sits at its seeded rotation in the tests' walks, so a second step
+  changes nothing a test can see.
+- **What breaks if it moves:** `ogb_peer_set_camera_settings` clears the cache (`cameraFrame`) and makes a new director,
+  so new settings take effect at the next call, in the same frame too. The cache is one view for the whole peer: one
+  viewport. A host with two viewports of different aspects would need the cache keyed by aspect too.
 
 ## G-15 — the brawler model is built once and lives until the process ends
 
@@ -267,6 +269,20 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   carry from frame to frame. Unreal registers the volume once, in `initializeWithManager`.
 - **Seen failing:** with `vizStates` cleared each frame,
   `OgbPresent.AStartedClientDrawsItsBrawlersAttackGuardAndProjectileIntoStableBuffers` counts a volume per frame.
+
+## G-22 — the camera lists a local player only once it is Live and presented
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_camera`, the `else if` that takes a non-primary index's sim id only when its
+  state is `Live`.
+- **Prohibition:** do not list a `Requested` or `Leaving` local player, and do not list any player before its applied
+  pose and pose frame exist (the `continue`s below the tag).
+- **Consequence:** the director's mode is the count of listed brawlers (`viewFor`), so listing a player the server has
+  not yet seated, or one with no pose, turns the camera Shared before the second brawler is drawn, framing a brawler
+  that is not there. Unreal's camera controller lists only the brawlers it presents.
+- **Seen failing:** a mutant that lists a `Requested` player at the primary's root turns the windowed session's camera
+  Shared before the joiner's first pose, and its frame check fails (task 57's seen-failing case (c)).
+- **What breaks if it moves:** `cameraForward` is written for the listed indices only, so the forward a Live player's
+  controls stage is the view's exactly while it is listed.
 
 ## §R — Retired ids
 

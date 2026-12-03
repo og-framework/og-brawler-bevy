@@ -7,11 +7,11 @@ use og_brawler::{CameraSettings, CameraView, Role};
 
 use crate::{BrawlerPeer, HostCameraLend, LentCameraPose, LentPose, OgBrawlerSystems, PeerStatus};
 
-/// The orbit camera's settings; a change reaches the peer before its next camera and reseeds it.
+/// The director's settings; a change reaches the peer before its next camera and reseeds it.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct BrawlerCameraSettings(pub CameraSettings);
 
-/// The primary local player's solo camera this frame, once the peer presents its brawler.
+/// The client's camera this frame: og-brawler's director, Solo over one presented local brawler, Shared over two or more.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct BrawlerCameraView {
     /// The view the peer solved this frame.

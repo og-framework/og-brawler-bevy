@@ -109,8 +109,11 @@ typedef int32_t ogb_status;
 
 #define OGB_CAMERA_NONE 0u
 #define OGB_CAMERA_SOLO 1u
+#define OGB_CAMERA_SHARED 2u
 
 #define OGB_CAMERA_COLLIDED 1u
+#define OGB_CAMERA_RESEEDED 2u
+#define OGB_CAMERA_BLENDING 4u
 
 #define OGB_FOV_AXIS_HORIZONTAL 0u
 #define OGB_FOV_AXIS_SHORTER 1u

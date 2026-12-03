@@ -110,7 +110,7 @@ Each public item carries a one-line `///` summary (D10); the rationale lives her
 | `anchor()` | the anchor, f64 metres: the world's, 0 for a floor peer | — in practice |
 | `present_into(&mut Vec<PoseFrame>)` | `ogb_peer_present`, copied out at once: `PoseFrame {sim_id, tint_index, local, supported, frozen, machine_state, active_attack_sequence, root, facing (x, y, z, w), guard_up}` (§11) | — in practice |
 | `humanoid_model()`, `palette()` | process-wide: `HumanoidModel` (`&'static` slices, G-02) and `Palette` (§11) | `AbiMismatch` |
-| `set_camera_settings(&CameraSettings)`, `camera(local_index, aspect)` | `ogb_peer_set_camera_settings` and `ogb_peer_camera`: `Option<CameraView>`, `None` while the player has no presented brawler (§11) | `WrongRole` (authority), `InvalidArgument`, `BadState` |
+| `set_camera_settings(&CameraSettings)`, `camera(local_index, aspect)` | `ogb_peer_set_camera_settings` and `ogb_peer_camera`: `Option<CameraView>`, the client's one camera, `None` while no local brawler is presented (§11) | `WrongRole` (authority), `InvalidArgument`, `BadState` |
 | `set_scripted_input(local_index, &ScriptedInput)` | og-brawler's synced input fields, posted for the next steps; an index of 1 to 3 that is not live is dropped and counted (`OgbCapi-rationale.md` §3) | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
 | `set_controls(local_index, &Controls)` | one local player's devices this frame (`OgbControls-rationale.md`): `Controls {bound, primary, move_keys, dpad_held, left_stick, right_stick, look, cursor: Option<Cursor>, left_attack, right_attack, hold_guard, toggle_block_look, scheme: Option<MovementScheme>}`; `Cursor {position, ray_origin, ray_direction}` | `WrongRole` (authority), `InvalidArgument` (index 4 or more, a float not finite), `BadState`, `NotReady` |
 | `local_player_join()`, `local_player_leave()` | `ogb_peer_local_player_join` and `_leave`: the index asked for (`OgbCapi-rationale.md` §11) | `WrongRole`, `BadState`, `NotConnected`, `LocalPlayerLimit` (join), `NoLocalPlayer` (leave) |
@@ -371,8 +371,10 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
 - **`CameraSettings`** is `ogb_camera_settings` with its three invert flags and the collision test as `bool`s, so the C
   refusal of a flag above 1 cannot be reached; `Default` is `ogb_camera_settings_init`. The fov axis stays a `u32`
   (`OGB_FOV_AXIS_HORIZONTAL` or `OGB_FOV_AXIS_SHORTER`); another value is the C side's `InvalidArgument`.
-- **`CameraView`** is `ogb_camera_view` for `OGB_CAMERA_SOLO`: `CameraView::from_raw` is `None` for any other mode, so
-  `Peer::camera` returns `Ok(None)` while the player has no presented brawler. `collided` is `OGB_CAMERA_COLLIDED`.
+- **`CameraView`** is `ogb_camera_view` for `OGB_CAMERA_SOLO` and `OGB_CAMERA_SHARED`, with `mode: CameraMode`
+  (`Solo`, `Shared`): `CameraView::from_raw` is `None` for `OGB_CAMERA_NONE` or an unknown mode, so `Peer::camera`
+  returns `Ok(None)` while no local brawler is presented. `collided`, `reseeded` and `blending` are
+  `OGB_CAMERA_COLLIDED`, `OGB_CAMERA_RESEEDED` and `OGB_CAMERA_BLENDING`.
 
 ## 12. The draw list (task 19)
 

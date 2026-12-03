@@ -21,7 +21,8 @@ pub use error::{Error, Result};
 pub use log_sink::{LOG_CHANNEL_CAPACITY, LOG_TARGET, drain_log, log_lines_dropped};
 pub use peer::Peer;
 pub use present::{
-    CameraSettings, CameraView, HumanoidModel, Palette, PoseFrame, humanoid_model, palette,
+    CameraMode, CameraSettings, CameraView, HumanoidModel, Palette, PoseFrame, humanoid_model,
+    palette,
 };
 pub use types::{
     Brawler, Controls, Counters, Cursor, DisconnectReason, LinkState, LocalCoopKeyNames,

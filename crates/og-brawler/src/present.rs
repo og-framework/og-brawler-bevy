@@ -284,24 +284,40 @@ impl CameraSettings {
     }
 }
 
-/// One local player's solo camera for this frame, simulation frame, metres relative to the anchor.
+/// Which camera the director shows: one local brawler's orbit camera, or the shared camera framing them all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum CameraMode {
+    /// `OGB_CAMERA_SOLO`.
+    #[default]
+    Solo,
+    /// `OGB_CAMERA_SHARED`.
+    Shared,
+}
+
+/// The client's camera for this frame, simulation frame, metres relative to the anchor.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CameraView {
-    /// The brawler the camera follows.
+    /// Solo or Shared.
+    pub mode: CameraMode,
+    /// The brawler a Solo camera follows; 0 for the shared camera.
     pub sim_id: u32,
     /// Whether the spring arm's sweep stopped the eye short of `desired_eye`.
     pub collided: bool,
+    /// Whether the solo camera was re-seeded at the iso rotation this frame.
+    pub reseeded: bool,
+    /// Whether the view blends from the previous camera to this one.
+    pub blending: bool,
     /// The vertical field of view, radians.
     pub vertical_fov: f32,
     /// Unreal's horizontal field of view at the call's aspect, degrees.
     pub horizontal_fov_deg: f32,
-    /// The boom length, metres.
+    /// A Solo camera's boom length after the sweep, metres; 0 for the shared camera.
     pub boom_length_metres: f32,
-    /// The boom's world pitch, degrees down from the horizon.
+    /// The view's pitch, degrees down from the horizon.
     pub view_pitch_deg: f32,
-    /// The boom's yaw, Unreal degrees.
+    /// The view's yaw, Unreal degrees.
     pub view_yaw_deg: f32,
-    /// The boom's pivot: the brawler's presented root.
+    /// A Solo boom's pivot, the brawler's presented root; zero for the shared camera.
     pub pivot: [f32; 3],
     /// The eye.
     pub eye: [f32; 3],
@@ -313,12 +329,17 @@ pub struct CameraView {
 
 impl CameraView {
     pub(crate) fn from_raw(raw: &sys::ogb_camera_view) -> Option<CameraView> {
-        if raw.mode != sys::OGB_CAMERA_SOLO {
-            return None;
-        }
+        let mode = match raw.mode {
+            sys::OGB_CAMERA_SOLO => CameraMode::Solo,
+            sys::OGB_CAMERA_SHARED => CameraMode::Shared,
+            _ => return None,
+        };
         Some(CameraView {
+            mode,
             sim_id: raw.sim_id,
             collided: raw.flags & sys::OGB_CAMERA_COLLIDED != 0,
+            reseeded: raw.flags & sys::OGB_CAMERA_RESEEDED != 0,
+            blending: raw.flags & sys::OGB_CAMERA_BLENDING != 0,
             vertical_fov: raw.vertical_fov,
             horizontal_fov_deg: raw.horizontal_fov_deg,
             boom_length_metres: raw.boom_length_metres,

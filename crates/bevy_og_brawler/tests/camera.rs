@@ -13,7 +13,7 @@ use bevy_og_brawler::{
     BrawlerCameraSettings, BrawlerCameraView, CameraLendState, HostCameraLend, OgBrawlerPlugin,
     PeerStatus,
 };
-use og_brawler::{CameraSettings, PeerConfig};
+use og_brawler::{CameraMode, CameraSettings, PeerConfig};
 
 const FRAME: Duration = Duration::from_millis(10);
 const SPAWN: [f32; 3] = [3.0, 1.2, -3.0];
@@ -101,6 +101,11 @@ fn at_sixteen_by_nine_the_lent_frustums_horizontal_angle_is_unreals_field_of_vie
     let settings = client.world().resource::<BrawlerCameraSettings>().0;
     let view = client.world().resource::<BrawlerCameraView>().view.unwrap();
     assert_eq!(client.world().resource::<BrawlerCameraView>().aspect, WIDE);
+    assert_eq!(
+        view.mode,
+        CameraMode::Solo,
+        "one local brawler is a Solo view"
+    );
     let Projection::Perspective(perspective) = client.world().get::<Projection>(camera).unwrap()
     else {
         panic!("the lent camera lost its perspective");

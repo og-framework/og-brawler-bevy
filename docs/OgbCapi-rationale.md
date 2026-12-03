@@ -264,7 +264,7 @@ whose world host drains it (`OgbWorld-rationale.md` §7). The header asserts a 6
 counters' terrain fields at byte 80 and the reserved world structs' first appended field at byte 8. Task 16's asserts tie
 the palette's counts to `vizPalette`'s, the pose-frame flags to `brawlerPresentation`'s and the fov axes to
 `dAttackCameraBehaviour::FovAxis`, and pin the first appended field of `ogb_present`, `ogb_humanoid_model_data` and
-`ogb_palette_data` at byte 8.
+`ogb_palette_data` at byte 8. Task 57's ties `OGB_CAMERA_SOLO` and `OGB_CAMERA_SHARED` to og-brawler's `CameraView`.
 
 **Exceptions:** the library compiles with `/GR- /EHs-c- /wd4577` and `_HAS_EXCEPTIONS=0`, the combination the og
 repositories' header-check targets use. So no C++ exception can cross the C boundary (design D2). Without
@@ -298,7 +298,8 @@ sizes, the wrong-thread case makes 21 calls (with `ogb_peer_world_released`), an
 `OGB_HASH_MISMATCH` and `OGB_NOT_WANTED` with a world peer of its own. A case takes the counters' 80-byte size, and
 task 13's `CountersTakeTheTerrainGateSizeAndFillOnlyItsFields` the 104-byte one. Task 16 changed the reserved-name case (the
 present, the model and the palette are served at their full size and refused at 8 bytes; the camera functions' refusals),
-the wrong-thread case (23 calls) and the every-status case, and added `OgbCameraTest.cpp` (`OgbCamera-rationale.md` §6).
+the wrong-thread case (23 calls) and the every-status case, and added `OgbCameraTest.cpp` (`OgbCamera-rationale.md` §5). Task 57
+added `OgbCameraCoopTest.cpp`, the camera over a join and a leave (`OgbCamera-rationale.md` §5).
 
 The Rust tests in `og-brawler-sys` check the version and the token through the Rust link (`OgbCrates-rationale.md` §3), and
 the safe crate `og-brawler`'s tests drive this ABI from Rust (`OgbCrates-rationale.md` §8).
@@ -402,13 +403,18 @@ game config carries the same two numbers (§5), so the desk and `BrawlerSeatPoli
   leave with only player 0 is `OGB_NO_LOCAL_PLAYER`; three joins return 1, 2 and 3; the fourth is `OGB_LOCAL_PLAYER_LIMIT`,
   sends nothing, and the notice is the limit text.
 
+**A leave clears the player's input** (task 57): `serviceClientFrame` resets the scripted aim and input of each index that
+was `Live` before the frame's local-player update and is not after it, and `sweepControls` drops the controls of a sim
+id the roster no longer lists. So a player that joins again at that index starts with none, not with the last ones the
+previous player posted; until its host posts again, its brawler is presented with no local input, as a remote one.
+
 The timing assumptions the cases first made and had to drop: a refusal can arrive within one frame of its request, so a
 case records the state right after each call as well; and a server's first frame can already see the primary seated.
 
 ## 12. Presentation and the camera (task 16)
 
 Task 16 appended the fields of three reserved structs (§8) and added three camera functions, so a host can draw the
-brawlers with og-brawler's own body mesh and colours and place Unreal's solo camera. Each extends version 0 rather than
+brawlers with og-brawler's own body mesh and colours and place Unreal's camera. Each extends version 0 rather than
 breaking it: the reserved structs' 8-byte prefix size still returns `OGB_NOT_IMPLEMENTED`, and the bindings script's
 check reports the bindings equal to the header (`OgbCrates-rationale.md` §2).
 
@@ -417,25 +423,30 @@ check reports the bindings equal to the header (`OgbCrates-rationale.md` §2).
 | `ogb_peer_present(peer, ogb_present*)` | once started, one `ogb_pose_frame` per applied pose: og-brawler's `brawlerPresentation::poseFrameOf` of the presenter's root, so the frame Unreal's character draws. `poses` points into an array the peer owns until its next `ogb_peer_present`; `pose_count` is its length (0 before the start, on either role). With the full 168-byte struct (task 19) also the visualization draw list's views, valid until the next `ogb_peer_frame` (§14); the 24-byte struct gets the poses only | the reserved-list prefix (§1), at 24 or 168 bytes; `OGB_BAD_SIZE` unless `element_size` is `sizeof(ogb_pose_frame)` |
 | `ogb_humanoid_model(ogb_humanoid_model_data*)` | process-wide: og-brawler's brawler body mesh, `buildBrawlerModel` of the default visualization data and the static movement data's capsule half height and ride height. Positions, normals, uvs, tangents (f32 ×3, ×3, ×2, ×4 per vertex), u32 triangle indices, and the model origin's offset from the root. Built once; the pointers stay valid until the process ends (G-15) | the reserved-list prefix; `OGB_INVALID_ARGUMENT` (null, `reserved0` not 0) |
 | `ogb_palette(ogb_palette_data*)` | process-wide: og-brawler's `vizPalette`: the ten brawler tints (linear RGBA f32) and the fifteen visualization colours (sRGB RGBA bytes) | as the model |
-| `ogb_camera_settings_init(settings*)` | fills `ogbCamera::Settings`' defaults: Unreal's iso rotation and `OrbitCameraSettings`' defaults, a 0.12 m probe, the collision test on (`OgbCamera-rationale.md` §1, §4) | `OGB_INVALID_ARGUMENT` (null) |
-| `ogb_peer_set_camera_settings(peer, settings*)` | replaces the client's camera settings, reseeds every local player's camera and clears G-14's cache | the prefix; `OGB_INVALID_ARGUMENT` (a value not finite, a flag above 1, an fov axis above `OGB_FOV_AXIS_SHORTER`, a probe or a boom length not above 0, an fov outside (0°, 180°), a stick deadzone outside [0, 1)); `OGB_WRONG_ROLE` on the authority |
-| `ogb_peer_camera(peer, local_index, aspect, ogb_camera_view*)` | local player `local_index`'s solo camera at viewport `aspect`, stepped once per peer frame (G-14): `mode` is `OGB_CAMERA_SOLO` with the eye, its rotation (x, y, z, w), the vertical fov in radians, the horizontal fov in degrees, the boom, the pivot, the unswept eye and `OGB_CAMERA_COLLIDED`; `OGB_CAMERA_NONE` while the player has no applied pose (the camera then reseeds when it has one) | the prefix; `OGB_INVALID_ARGUMENT` (index 4 or more, an aspect not finite or not above 0); `OGB_WRONG_ROLE` on the authority; `OGB_BAD_STATE` unless opened or started |
+| `ogb_camera_settings_init(settings*)` | fills `ogbCamera::Settings`' defaults: og-brawler's director defaults (the iso rotation and `OrbitCameraSettings`' defaults), a 0.12 m probe, the collision test on (`OgbCamera-rationale.md` §1, §4) | `OGB_INVALID_ARGUMENT` (null) |
+| `ogb_peer_set_camera_settings(peer, settings*)` | replaces the client's camera settings with a new director (every rig seeds again) and clears G-14's cache | the prefix; `OGB_INVALID_ARGUMENT` (a value not finite, a flag above 1, an fov axis above `OGB_FOV_AXIS_SHORTER`, a probe or a boom length not above 0, an fov outside (0°, 180°), a stick deadzone outside [0, 1)); `OGB_WRONG_ROLE` on the authority |
+| `ogb_peer_camera(peer, local_index, aspect, ogb_camera_view*)` | the client's one camera at viewport `aspect`, og-brawler's director over every listed local brawler (G-22), stepped once per peer frame (G-14); every valid `local_index` gets the same view. `mode` is `OGB_CAMERA_SOLO` (one listed brawler) or `OGB_CAMERA_SHARED` (two or more) with the eye, its rotation (x, y, z, w), the vertical fov in radians, the horizontal fov in degrees, the view pitch and yaw, and the flags `OGB_CAMERA_COLLIDED`, `OGB_CAMERA_RESEEDED` (the solo rig re-seeded at the iso rotation this frame, on a Shared → Solo turn) and `OGB_CAMERA_BLENDING` (within the 0.25 s blend); a Solo view also has its sim id, boom, pivot and unswept eye, and a Shared one has 0 there. `OGB_CAMERA_NONE` while no local brawler is listed | the prefix; `OGB_INVALID_ARGUMENT` (index 4 or more, an aspect not finite or not above 0); `OGB_WRONG_ROLE` on the authority; `OGB_BAD_STATE` unless opened or started |
 
 - **The pose frame:** the sim id, the tint index, `OGB_POSE_FRAME_LOCAL`, `OGB_POSE_FRAME_SUPPORTED` and
   `OGB_POSE_FRAME_FROZEN`, the machine state and the active attack sequence, the root (the presented position), the
   facing quaternion and the guard's up. A local brawler's facing follows its last scripted aim direction
   (`ogb_peer_set_scripted_input`'s `aim_direction`); with none posted yet, `poseFrameOf` takes no local input, as for a
   remote brawler. A brawler driven by controls (§13) takes their live sample as its local input instead.
-- **The camera** is `ogbCamera::Rig` (`OgbCamera-rationale.md`), one per local player, run on the frame thread inside
-  `ogb_peer_camera`. Its pivot is the pose frame's root, its ground is the pose frame's guard up and SUPPORTED flag, and
-  its delta is the period `ogb_peer_frame` was last given. Look, aim stick and block-look come from the local player's
-  controls (§13), and are zero for a player no host drives by controls.
+- **The camera** is `ogbCamera::Camera`, og-brawler's camera director and the spring arm's sweep
+  (`OgbCamera-rationale.md`), one per peer, run on the frame thread inside `ogb_peer_camera`. It lists index 0's own
+  brawler and each Live local player's, in index order, once each has an applied pose and a pose frame (G-22). A listed
+  brawler's pivot is its pose frame's root, its ground the pose frame's guard up and SUPPORTED flag; the delta is the
+  period `ogb_peer_frame` was last given. Look, aim stick and block-look come from each player's controls (§13), and
+  are zero for a player no host drives by controls. Each listed index's controls then stage the view's forward as
+  their camera forward, Solo or Shared, so a player's stick is relative to the camera on screen.
 - **The sweep** uses the client's viz query, `editVizQuery()` of og-sim-host's runtime, which OG_CHECKs that it is not the
   free-running authority, so the authority refuses the camera by role first. The probe sphere is registered on the first
   swept call as a `worldOnly` volume and registered again when the probe radius changes; og-simulation-jolt's
   `JoltSpatialQueryAdapter` has no unregister, so a changed radius leaves the old volume registered and unused.
-- **Only the solo camera:** `local_index` takes 0 to 3, so each local player has its own rig, but the shared camera that
-  frames several players is task 57's.
+- **One viewport:** `local_index` takes 0 to 3 and is checked, but every index gets the one view: the director keeps a
+  rig per listed brawler and chooses Solo or Shared itself, as Unreal's camera controller does on its one viewport.
+- **The mode values:** `OGB_CAMERA_SOLO` and `OGB_CAMERA_SHARED` are og-brawler's `CameraView` values plus one, a
+  `static_assert` (§9); `OGB_CAMERA_NONE` is no view.
 
 ## 13. The controls (task 17b)
 

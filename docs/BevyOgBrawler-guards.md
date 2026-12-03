@@ -68,3 +68,31 @@ site. Ids are never reused.
 - **Seen failing:** not run as a mutant; the consequence is bevy_winit's `changed_windows`, read in its source.
 - **What breaks if it moves:** a cursor that never moves after the app starts has no position until its first
   `CursorMoved`, so the mouse aim is zero until then.
+
+## G-05 — gamepad k is the k-th to connect, not the k-th entity
+
+- **Site:** `crates/bevy_og_brawler/src/controls.rs`, `read_devices`, the `DeviceFrame` whose gamepads come from
+  `GamepadConnectionOrder::ordered`.
+- **Prohibition:** do not order the gamepads by their `Entity`, or by the query's iteration order, or drop the
+  `GamepadConnectionEvent` read that feeds the order.
+- **Consequence:** gamepad k drives local index k, so a wrong order hands one player's pad to another. Bevy reuses a
+  freed entity's index and reserves entities in no order a connection follows: a pad that connects second can hold the
+  lower entity and take index 0.
+- **Seen failing:** with the gamepads sorted by `Entity` (task 17b's rule), the stand-in's
+  `the_scripts_pads_connect_in_order_and_pad_k_reaches_index_k_only_while_it_is_live` fails: index 0's left stick reads
+  pad 1's (0, 0) instead of pad 0's (0.5, −0.25).
+- **What breaks if it moves:** a pad never seen connecting (one connected before the plugin) follows the ordered ones,
+  by entity; a disconnect moves the later pads up one index.
+
+## G-06 — a player that leaves `Live` has its scripted input cleared
+
+- **Site:** `crates/bevy_og_brawler/src/lib.rs`, `drive_peer`, the `clear_departed` call after `drive`.
+- **Prohibition:** do not remove the call, and do not move it before `drive`, whose `local_players` read it compares
+  against the indices that were `Live` before the frame.
+- **Consequence:** `drive` posts every `Some` entry of `LocalScriptedInputs` while the session runs. Without the clear,
+  a player that joins again at a departed index is driven, from its first `Live` frame, by the input the previous player
+  last had: the re-join starts on stale input. The C ABI clears its own copy (`OgbCapi-rationale.md` §11).
+- **Seen failing:** not run as a mutant of the call; the unit test
+  `a_player_that_leaves_live_has_its_scripted_input_cleared_and_the_others_keep_theirs` checks `clear_departed`.
+- **What breaks if it moves:** a host that writes an index's input every frame writes it again after the clear; the
+  clear removes only what nobody posts again.

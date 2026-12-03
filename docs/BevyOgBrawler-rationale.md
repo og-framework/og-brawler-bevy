@@ -2,12 +2,13 @@
 # bevy_og_brawler — rationale
 
 For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55;
-streamed terrain, task 11, §10; drawing and the solo camera, task 16, §11; the visualization, task 19, §13): the
+streamed terrain, task 11, §10; drawing and the camera, tasks 16 and 57, §11; the visualization, task 19, §13): the
 Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
-`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Four guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
+`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Six guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
 are its spawn's (§9); G-02, a brawler moves by its `Transform`, never by its mesh (§11); G-03 and G-04, the devices'
-move keys and cursor (§12). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
+move keys and cursor (§12); G-05, the gamepads' connection order (§12); G-06, a departed player's input is cleared (§9). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
 
+<!-- lint-external-ref: EKeys -- Unreal Engine's key-name struct (InputCoreTypes), not a name of this tree -->
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
 <!-- lint-external-ref: NonSendMut -- Bevy's mutable non-Send resource parameter (bevy_ecs), not a file of this tree -->
 <!-- lint-external-ref: App::insert_non_send -- a method of Bevy's App (bevy_app), not a file of this tree -->
@@ -87,9 +88,9 @@ move keys and cursor (§12). The frame-thread rule is the compiler's (§2), and 
 
 | Set | Schedule | System | What it does |
 |---|---|---|---|
-| `OgBrawlerSystems::Controls` | `PreUpdate`, after Bevy's `InputSystems`, before `Frame` | `read_devices` (`DeviceControlsPlugin` only) | Reads the keyboard, the mouse and the gamepads into `LocalControls` (§12). |
-| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | Sends this frame's `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave` messages, joins first (§9). While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`, then each `Some` entry of `LocalControls` with `set_controls`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`, and on a client `local_players()` into `LocalPlayers`. |
-| `OgBrawlerSystems::Camera` | `PreUpdate`, after `Frame`, before `Lend` | `drive_camera` | On a started client with `HostCameraLend` naming a perspective camera: sends `BrawlerCameraSettings` when it changed, then asks the peer for local player 0's solo camera at the camera's aspect, keeps it in `BrawlerCameraView` and writes it into `LentCameraPose` (§11). |
+| `OgBrawlerSystems::Controls` | `PreUpdate`, after Bevy's `InputSystems`, before `Frame` | `read_devices`, `request_local_players` (`DeviceControlsPlugin` only) | Reads the keyboard, the mouse and the gamepads into `LocalControls`, and writes `RequestLocalPlayerJoin` or `RequestLocalPlayerLeave` when the add or remove key is pressed (§12, §9). |
+| `OgBrawlerSystems::Frame` | `PreUpdate` | `drive_peer` | Sends this frame's `RequestLocalPlayerJoin` and `RequestLocalPlayerLeave` messages, joins first (§9). While the session runs on a client, posts each `Some` entry of `LocalScriptedInputs` with `set_scripted_input`, then each `Some` entry of `LocalControls` with `set_controls`. Then `frame(Time<Real>::delta())`. Then, until the session runs, `start_session` (a client's `NotReady` is retried next frame). Then reads `info()` and `counters()` into `PeerStatus`, and on a client `local_players()` into `LocalPlayers`. Then clears the scripted input of each index that was `Live` before the frame and is not after it (G-06). Then, on a client, `read_local_player_notice` reads `local_player_notice()` into `LocalPlayerNotice` (§9). |
+| `OgBrawlerSystems::Camera` | `PreUpdate`, after `Frame`, before `Lend` | `drive_camera` | On a started client with `HostCameraLend` naming a perspective camera: sends `BrawlerCameraSettings` when it changed, then asks the peer for the client's camera (og-brawler's director, Solo or Shared) at the camera's aspect, keeps it in `BrawlerCameraView` and writes it into `LentCameraPose` (§11). |
 | `OgBrawlerSystems::Lend` | `PreUpdate`, after `Frame` | `lend_host_camera` | While the session runs and the host names a perspective camera: writes `LentCameraPose` into its transform and fov, and writes `SessionEntered` and `SessionLeft` (§8). |
 | `OgBrawlerSystems::Present` | `Update` | `present_brawlers` | Once started: `brawlers_into`; despawns the entity of every sim id that left, spawns one entity per new brawler with `Brawler`, a default `BrawlerPose` and, for a local one, `LocalBrawler`; then `poses_into` and writes each pose into its entity's `BrawlerPose`. |
 | `OgBrawlerSystems::Stop` | `Last` | `stop_on_exit` | On any `AppExit` message, if the peer is opened or started: reads the counters, `stop()`, logs the stop line. |
@@ -135,6 +136,10 @@ checks key on these:
 | `[OgBevy.LocalPlayer] request op=<Join/Leave> index=<i>` | `Frame`, a request message sent |
 | `[OgBevy.LocalPlayer] request op=<Join/Leave> not sent: <error>` | `Frame`, at `Warn`: the ABI refused the request (`LocalPlayerLimit`, `NoLocalPlayer`, `NotConnected`, `BadState`, `WrongRole`), or the peer is not running; not a status error |
 | `[OgBevy.LocalPlayer] index=<i> state=<State> sim_id=<N> refusal=<Refusal/none> serial=<n>` | `Frame`, a client, each index whose entry changed (all four on the first read) |
+| `[OgBevy.LocalPlayer] index=<i> left Live: its scripted input is cleared` | `Frame`, an index left `Live` with a scripted input set (G-06) |
+| `[LocalPlayer.Notice] <text>` | `Frame`, a client, the first frame a notice text shows, and again only after it changed or went away (§9) |
+| `[OgBevy.LocalCoopKeys] add=<KeyCode> remove=<KeyCode>` | `DeviceControlsPlugin::build` |
+| `[OgBevy.LocalCoopKeys] <why>` | `DeviceControlsPlugin::build`, at `Error`, before it panics: og-brawler's key names could not be read, or one has no `LOCAL_COOP_KEY_TABLE` entry (§12) |
 | `[OgBevy.Peer] stopped role=<Role> result=<ok/error> frames=… registered=… refusals=… joined=… left=… stalls=… skips=… hard_resyncs=…` | `Last`, on `AppExit` |
 | `[OgBevy.Error] <call> returned <error>` | §4 |
 | `[OgBevy.CameraLend] entered camera=<entity>` | `Lend`, the lend began (§8) |
@@ -149,8 +154,8 @@ checks key on these:
 - **Presentation:** `BrawlerPose` holds the f32 local position, the rotation and the f64 world position; the world
   position is local + the anchor (`Peer::anchor`), added in f64 by the C ABI (`OgbWorld-rationale.md` §12). Since task 16
   `BrawlerPoseFrame` holds og-brawler's pose frame, and `BrawlerRenderPlugin` draws it (§11).
-- **Co-op:** task 55 added the local-player set, the entity marks and the two request messages (§9). The keys that
-  send the messages, the device rule, the camera's local set and the notice resource are task 57's.
+- **Co-op:** task 55 added the local-player set, the entity marks and the two request messages (§9). Task 57 added
+  the keys that send the messages, the device rule, the director camera and the notice resource (§9, §11, §12).
 - **Resim and correction counters:** the C ABI v0 has none (task 4's A5); the scenario reads them from the logs.
 
 ## 7. Tests
@@ -302,8 +307,9 @@ ends. This part is generic: Backlog task 24 wires it to one host, and task 48's 
 | `CameraLendPlugin` | plugin | adds the above and the `Lend` system once; `OgBrawlerPlugin` installs the same, so a host may add `CameraLendPlugin` before it, after it, or alone (with a `PeerStatus` of its own) |
 
 - **The fixed test pose:** the eye at (0, 8, 12) looking at (0, 1, 0) with Bevy's up axis, a vertical fov of π/4 (Bevy's
-  own default fov). Since task 16, a client's `Camera` set overwrites it with the solo camera once the peer presents the
-  local brawler (§11); until then, and on the authority, the lend writes this pose. Task 48's director replaces it.
+  own default fov). Since task 16, a client's `Camera` set overwrites it with its camera once the peer presents a
+  local brawler (§11); until then, and on the authority, the lend writes this pose. Since task 57 that camera is
+  og-brawler's director (task 48's), Solo or Shared.
 - **When the camera is lent:** `PeerStatus::started()` is true, and `HostCameraLend` names an entity with a `Transform`
   and a `Projection::Perspective`. The lend ends in the first `Lend` pass where any of these no longer holds: the session
   stopped (the `AppExit` stop in `Last`, so `SessionLeft` comes in the next frame's `PreUpdate`, if the app runs one), the
@@ -367,6 +373,18 @@ Design §6.6, the headless part. Everything runs on Bevy's main thread: the syst
   `last_refusal` and `refusal_serial` in `LocalPlayers`.
 - **Input** for index *i* is `LocalScriptedInputs.players[i]`, as before; the C ABI drops and counts input for an index
   that is not live (`local_inputs_dropped`), so a host may post it before the join is granted.
+- **A leave clears the input** (task 57, G-06): `drive_peer` sets `LocalScriptedInputs.players[i]` to `None` for an index
+  that was `Live` before the frame and is not after it, and `read_devices` gives a non-`Live` index no controls (§12).
+  The C ABI clears its copies too (`OgbCapi-rationale.md` §11). So a re-join at that index starts with no input.
+- **The keys** (task 57): `DeviceControlsPlugin` turns og-brawler's two key names, `Peer::local_coop_key_names()`
+  (`Tab` and `End`), into Bevy keys through `LOCAL_COOP_KEY_TABLE`, and `request_local_players` writes one
+  `RequestLocalPlayerJoin` per press of the add key and one `RequestLocalPlayerLeave` per press of the remove key
+  (`just_pressed`), in `Controls`, so the request goes out in the same frame (§12).
+- **The notice** (task 57): `LocalPlayerNotice { text }` (resource) holds `local_player_notice()` as of the last frame,
+  read after `drive_peer` on a client that is opened or started: og-brawler's local-player limit text, or the
+  session-full text, for 4 s after its cause. A new text is logged once, as `[LocalPlayer.Notice] <text>`; the same text
+  again is not logged, and a press of the add key at the limit while it shows renews it without a new line. A HUD
+  (task 37) draws `text`.
 
 **The tags are the spawn's (G-01).** `ogb_peer_brawlers` gives a client's brawler `is_local` and `local_index` from the
 C ABI's map of the roster's local entries (`localIndexOf`), which `serviceClientFrame` refreshes after og-sim-host's
@@ -382,13 +400,14 @@ and for that frame it is listed with `is_local=0`. Task 54's review flagged this
   listing carries its index. `sync_brawlers` tags at the spawn and never again; a later listing that differs is logged
   once per entity and changes nothing.
 
-**A new local brawler's first poses are at the origin.** A client presents a brawler it has just registered at
-(0, 0.06, 0) and rising, until the authority's first correction moves it, interpolated, to the authority's pose.
-- For the joiner, with the primary already settled, the pose reached the seat (1.5 m beside the primary) after 5 to 10
-  frames in 20 runs of the co-op test (the test prints each run's frame count).
-- The primary does the same before its first correction, which is why the session tests wait for its spawn point.
-- Task 57's director, which counts a local brawler from its first presented pose, would frame the origin for those
-  frames.
+**A new local brawler's first poses** (task 55, measured before task 76d): a client presented a brawler it had just
+registered at (0, 0.06, 0) and rising, until the authority's first correction moved it, interpolated, to the
+authority's pose; for the joiner that took 5 to 10 frames in 20 runs.
+- Since task 76d a client starts each brawler at the authority's position (`startClientsAtAuthority`,
+  `OgbWorld-rationale.md` §13), so its first presented pose is at its seat.
+- That matters to task 57's director, which lists a local brawler from its first presented pose: the frame the camera
+  turns Shared, the joiner is already beside its primary. The windowed session checks it, and the control without
+  `startClientsAtAuthority()` fails the check (`impl` notes of task 57).
 
 ## 10. Streamed terrain (task 11)
 
@@ -406,17 +425,21 @@ and for that frame it is listed with `is_local=0`. Task 54's review flagged this
   ready, and requested again once released; a chunk refused with `NotWanted` is requestable again; a refused offer and a
   refused rectangle are the system's errors. The terrain_walk scenario drives it end to end (`Scenario-rationale.md` §8).
 
-## 11. Drawing and the solo camera (task 16)
+## 11. Drawing and the camera (tasks 16 and 57)
 
 **The camera (`src/camera.rs`).** The plugin still never spawns a camera (§8): the host spawns its `Camera3d` and names it
 in `HostCameraLend`. `drive_camera`, in `OgBrawlerSystems::Camera` (between `Frame` and `Lend`), runs on a started client
-and asks the peer for local player 0's camera at the named camera's `PerspectiveProjection::aspect_ratio`. The C ABI
-runs Unreal's camera behaviour on the frame thread (`OgbCamera-rationale.md`) and returns the eye, its rotation and the
-vertical fov; `drive_camera` writes them into `LentCameraPose`, which the lend applies in the same `PreUpdate`.
+and asks the peer for its camera at the named camera's `PerspectiveProjection::aspect_ratio`. The C ABI runs
+og-brawler's camera director on the frame thread (`OgbCamera-rationale.md`), as Unreal's camera controller does, and
+returns the eye, its rotation and the vertical fov; `drive_camera` writes them into `LentCameraPose`, which the lend
+applies in the same `PreUpdate`.
 - **`BrawlerCameraSettings`** (resource, default `CameraSettings::default()`): a change reaches the peer before its next
-  camera and reseeds it. **`BrawlerCameraView`** (resource): the view solved this frame (`None` until the brawler is
+  camera and reseeds it. **`BrawlerCameraView`** (resource): the view solved this frame (`None` until a local brawler is
   presented) and the aspect it was solved at.
-- **Solo only:** local player 0. The shared camera of local co-op is task 57's.
+- **Solo and Shared** (task 57): `CameraView::mode` is `Solo` while one local brawler is presented and `Shared` while
+  two or more are; `reseeded` marks the frame a Shared → Solo turn re-seeds the solo camera at the iso rotation, and
+  `blending` the 0.25 s blend between the two. One viewport: the host asks with local index 0, and every index gets
+  the same view.
 - **The fov:** Bevy's `fov` is vertical, Unreal's `FieldOfView` horizontal; the C ABI converts (`OgbCamera-rationale.md`
   §3). The test `at_sixteen_by_nine_the_lent_frustums_horizontal_angle_is_unreals_field_of_view` (`tests/camera.rs`)
   reads the lent camera's clip matrix at 16:9 and finds its horizontal angle within 0.01° of Unreal's 65.81°.
@@ -461,7 +484,7 @@ its players by script must not have idle devices take them over.
 
 **The map** (`controls.rs`'s constants; the user may change it):
 
-| Action | Unreal (og-brawler's `GameInputMapping.cpp`) | Bevy, local index 0 | Bevy, gamepad i → local index i |
+| Action | Unreal (og-brawler's `GameInputMapping.cpp`) | Bevy, local index 0 | Bevy, gamepad k → local index k |
 |---|---|---|---|
 | Move | WASD, D-pad | `KeyW`, `KeyS`, `KeyA`, `KeyD` | `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight` |
 | MoveStick | left stick | — | left stick |
@@ -474,25 +497,42 @@ its players by script must not have idle devices take them over.
 | Schemes | 7, 8, 9, 0 | `Digit1` to `Digit4` (the Backlog's keys) | — |
 | Cursor | the mouse position, primary player | the last `CursorMoved` in the primary window | — |
 
-- **Gamepads** are numbered in entity order; gamepad 0 also drives index 0, as Unreal gives controller 0 to the first
-  player. An index above 0 gets controls only while `LocalPlayers` says it is live, so a missing player is not posted
-  every frame (the C ABI would drop and count each post).
+- **Gamepads** are numbered in connection order (task 57, G-05): `GamepadConnectionOrder` (resource) appends a pad at
+  its `GamepadConnectionEvent` and drops it at its disconnect; a pad never seen connecting follows, by entity. Gamepad 0
+  also drives index 0, as Unreal gives controller 0 to the first player. An index above 0 gets controls only while
+  `LocalPlayers` says it is live, so a pad whose player is not live sends nothing (the C ABI would drop and count each
+  post), and a re-join starts from the pad's present state.
 - **The move keys** combine the keys and the D-pad per axis by the larger absolute value, Enhanced Input's default
   `TakeHighestAbsoluteValue` (G-03). `dpad_held` is any D-pad button held, Unreal's `IsInputKeyDown` test.
 - **Edges:** the block-look toggle and the scheme keys are `just_pressed`; everything else is held.
 - **The cursor** is the last `CursorMoved` position (logical pixels) until a `CursorLeft` (G-04). The ray is the lent
   camera's `viewport_to_world` at that position, in the camera's world space, which is the simulation frame relative to
   the anchor here; the pixels the ABI's cursor latch counts are that position times the window's scale factor.
-- **Players 1 to 3 send no cursor**, so they have no ray and no mouse aim: their idle aim is the flattened camera
-  forward, while Unreal deprojects the shared cursor for every local player (`OgbControls-rationale.md` §6, a
-  cross-engine difference; the user decides whether Unreal's projection becomes primary-only).
+- **The cursor's projection** (task 57): `MOUSE_AIM_PROJECTION` is `MouseAimProjection::EveryLocalPlayer`, so every
+  Live index's controls carry the one cursor's ray, as Unreal deprojects the shared cursor for every local player
+  (`OgbControls-rationale.md` §6). `primary` is set for index 0 only, so only index 0 notes the cursor for the gamepad
+  latch. Whether the projection becomes primary-only is the user's decision (queue item 18); `PrimaryOnly` is that
+  change, in that one constant.
+- **The local co-op keys** (task 57): `LOCAL_COOP_KEY_TABLE` maps the key names og-brawler may give (Unreal's `EKeys`
+  names `Tab`, `End`, `Home`, `Insert`, `Delete`, `PageUp`, `PageDown` and `Enter`) to Bevy's `KeyCode`. At `build`,
+  `LocalCoopKeys::of` looks up og-brawler's two names; a name with no entry, or names that cannot be read, logs
+  `[OgBevy.LocalCoopKeys]` naming it and panics, so the app refuses to start rather than run without the keys.
+  `LocalCoopKeys` (resource) holds the two keys.
 - **Signs:** Bevy's sticks and D-pad are y up and its mouse motion y down, as the ABI takes them
   (`OgbControls-rationale.md` §2).
 
 **Tests** (`tests/controls.rs`): `the_frame_sees_the_devices_of_its_own_update` (a W press written before an update is
 seen by a system in `Frame` in that update; **seen failing** with `Controls` ordered after `Frame`);
 `a_pressed_key_or_button_is_an_edge_and_a_held_one_a_level`; `a_local_player_that_is_not_live_gets_no_controls`;
-`the_keyboard_and_mouse_drive_index_zero_and_gamepad_i_drives_index_i`. The unit test
+`the_keyboard_and_mouse_drive_index_zero_and_gamepad_i_drives_index_i` (index 1 has the cursor's ray exactly when
+`MOUSE_AIM_PROJECTION` reaches it); task 57's
+`the_mouse_aims_projection_is_every_local_player_and_primary_only_reaches_index_zero_alone`,
+`og_brawlers_local_coop_key_names_map_to_tab_and_end_and_a_name_with_no_entry_is_named`,
+`the_add_key_sends_one_join_and_the_remove_key_one_leave_per_press` (a Tab press held over two updates and an End press:
+one join, one leave) and
+`gamepads_keep_their_connection_order_whatever_their_entity_ids_and_a_disconnect_moves_the_later_ones_up`. The unit tests
+`a_player_that_leaves_live_has_its_scripted_input_cleared_and_the_others_keep_theirs` and
+`a_notice_is_new_once_per_text_and_again_after_it_went_away` are in `lib.rs`. The unit test
 `a_started_client_posts_every_local_controls_before_its_frame_and_an_opened_one_none` checks `drive`'s order. The
 stand-in's `the_devices_install_gilrs_and_read_its_gamepad_entities` runs the plugin without `OgBrawlerPlugin`, so it
 checks the plugin's own order: **seen failing** with that set ordered before `InputSystems` (the gamepad's RT not read).

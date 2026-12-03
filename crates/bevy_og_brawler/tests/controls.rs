@@ -8,10 +8,12 @@ use bevy::input::mouse::MouseButtonInput;
 use bevy::input::{ButtonState, InputPlugin};
 use bevy::prelude::*;
 use bevy_og_brawler::{
-    DeviceControlsPlugin, DeviceFrame, GamepadDevices, LocalControls, OgBrawlerPlugin,
-    OgBrawlerSystems, PrimaryDevices,
+    DeviceControlsPlugin, DeviceFrame, GamepadConnectionOrder, GamepadDevices,
+    LOCAL_COOP_KEY_TABLE, LocalControls, LocalCoopKeys, MOUSE_AIM_PROJECTION, MouseAimProjection,
+    OgBrawlerPlugin, OgBrawlerSystems, PrimaryDevices, RequestLocalPlayerJoin,
+    RequestLocalPlayerLeave,
 };
-use og_brawler::{Cursor, MovementScheme, PeerConfig};
+use og_brawler::{Cursor, LocalCoopKeyNames, MovementScheme, PeerConfig};
 
 #[derive(Resource, Default)]
 struct SeenByFrame(Vec<Option<og_brawler::Controls>>);
@@ -162,9 +164,124 @@ fn the_keyboard_and_mouse_drive_index_zero_and_gamepad_i_drives_index_i() {
     assert_eq!(one.left_stick, [0.5, 0.25]);
     assert_eq!(one.right_stick, [-0.75, 1.0]);
     assert!(one.left_attack && !one.right_attack && one.hold_guard && one.toggle_block_look);
-    assert_eq!((one.look, one.cursor, one.scheme), ([0.0, 0.0], None, None));
+    assert_eq!((one.look, one.scheme), ([0.0, 0.0], None));
+    assert_eq!(
+        one.cursor,
+        MOUSE_AIM_PROJECTION.reaches(1).then_some(cursor),
+        "the cursor's ray reaches index 1 exactly when MOUSE_AIM_PROJECTION says so"
+    );
 
     let three = frame.controls_of(3);
     assert_eq!(three.left_stick, [0.0, 0.0]);
     assert!(!three.left_attack && !three.hold_guard);
+}
+
+#[test]
+fn the_mouse_aims_projection_is_every_local_player_and_primary_only_reaches_index_zero_alone() {
+    assert_eq!(MOUSE_AIM_PROJECTION, MouseAimProjection::EveryLocalPlayer);
+    assert!((0..4).all(|index| MouseAimProjection::EveryLocalPlayer.reaches(index)));
+    assert!(MouseAimProjection::PrimaryOnly.reaches(0));
+    assert!((1..4).all(|index| !MouseAimProjection::PrimaryOnly.reaches(index)));
+}
+
+#[test]
+fn og_brawlers_local_coop_key_names_map_to_tab_and_end_and_a_name_with_no_entry_is_named() {
+    let names = og_brawler::Peer::local_coop_key_names().unwrap();
+    assert_eq!(
+        names,
+        LocalCoopKeyNames {
+            add: "Tab",
+            remove: "End"
+        }
+    );
+    assert_eq!(
+        LocalCoopKeys::of(names, &LOCAL_COOP_KEY_TABLE),
+        Ok(LocalCoopKeys {
+            add: KeyCode::Tab,
+            remove: KeyCode::End
+        })
+    );
+    let misspelt = [("Tab", KeyCode::Tab), ("Ennd", KeyCode::End)];
+    let refused = LocalCoopKeys::of(names, &misspelt).unwrap_err();
+    assert!(refused.contains("\"End\""), "{refused}");
+}
+
+#[derive(Resource, Default)]
+struct Requests {
+    joins: usize,
+    leaves: usize,
+}
+
+fn count_requests(
+    mut joins: MessageReader<RequestLocalPlayerJoin>,
+    mut leaves: MessageReader<RequestLocalPlayerLeave>,
+    mut requests: ResMut<Requests>,
+) {
+    requests.joins += joins.read().count();
+    requests.leaves += leaves.read().count();
+}
+
+#[test]
+fn the_add_key_sends_one_join_and_the_remove_key_one_leave_per_press() {
+    let (mut app, window) = device_app();
+    app.init_resource::<Requests>().add_systems(
+        PreUpdate,
+        count_requests
+            .after(OgBrawlerSystems::Controls)
+            .before(OgBrawlerSystems::Frame),
+    );
+    let press = |app: &mut App, key: KeyCode, state: ButtonState| {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window,
+        });
+    };
+    press(&mut app, KeyCode::Tab, ButtonState::Pressed);
+    app.update();
+    app.update();
+    press(&mut app, KeyCode::Tab, ButtonState::Released);
+    press(&mut app, KeyCode::End, ButtonState::Pressed);
+    app.update();
+    let requests = app.world().resource::<Requests>();
+    assert_eq!((requests.joins, requests.leaves), (1, 1));
+}
+
+#[test]
+fn gamepads_keep_their_connection_order_whatever_their_entity_ids_and_a_disconnect_moves_the_later_ones_up()
+ {
+    use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent};
+    let mut world = World::new();
+    let low = world.spawn_empty().id();
+    let high = world.spawn_empty().id();
+    let third = world.spawn_empty().id();
+    let connected = |pad| {
+        GamepadConnectionEvent::new(
+            pad,
+            GamepadConnection::Connected {
+                name: String::new(),
+                vendor_id: None,
+                product_id: None,
+            },
+        )
+    };
+    let mut order = GamepadConnectionOrder::default();
+    order.note(&connected(high));
+    order.note(&connected(low));
+    order.note(&connected(high));
+    assert_eq!(order.ordered(&[low, high]), [high, low]);
+    assert_eq!(
+        order.ordered(&[third, low, high]),
+        [high, low, third],
+        "a pad never seen connecting comes last"
+    );
+    order.note(&GamepadConnectionEvent::new(
+        high,
+        GamepadConnection::Disconnected,
+    ));
+    order.note(&connected(third));
+    assert_eq!(order.ordered(&[low, high, third]), [low, third, high]);
 }

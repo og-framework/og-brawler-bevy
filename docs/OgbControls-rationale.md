@@ -15,8 +15,6 @@ both engines. Guards: `OgbControls-guards.md`.
 <!-- lint-external-ref: consumeLookStick -- a method of og-brawler-unreal's input component, outside this tree -->
 <!-- lint-external-ref: vizGround -- a method of og-brawler-unreal's UOGBrawlerSimulatableComponent, outside this tree -->
 <!-- lint-external-ref: IsPrimaryPlayer -- Unreal Engine's ULocalPlayer method, not a name of this tree -->
-<!-- lint-external-ref: impl/review_B4_17b.md -- task 17b's review in the initiative's workspace, outside this repository -->
-<!-- lint-external-ref: impl/gates/UE-EQ2/review.md -- gate 18's review in the initiative's workspace, outside this repository -->
 <!-- lint-external-ref: DeprojectMousePositionToWorld -- Unreal Engine's APlayerController method (PlayerController.cpp), not a name of this tree -->
 <!-- lint-external-ref: Triggered -- Unreal Engine's Enhanced Input ETriggerEvent value, not a name of this tree -->
 <!-- lint-external-ref: Completed -- Unreal Engine's Enhanced Input ETriggerEvent value, not a name of this tree -->
@@ -54,7 +52,7 @@ both engines. Guards: `OgbControls-guards.md`.
 | `OGB_CONTROLS_HOLD_GUARD`, `OGB_CONTROLS_LEFT_ATTACK`, `OGB_CONTROLS_RIGHT_ATTACK` | held | `setHoldGuard`, `setLeftAttack`, `setRightAttack` |
 | `scheme` | `OGB_SCHEME_KEEP` (0), or a scheme key pressed this frame (1 to 4) | `g_movementScheme` through og-brawler's control-mode table, as Unreal's `setMovementSchemeFromTable` |
 | `flags & OGB_CONTROLS_CURSOR`, `cursor_position` | the window has a cursor, in pixels | `noteCursor`, for the primary player only (`flags & OGB_CONTROLS_PRIMARY`), as Unreal's `IsPrimaryPlayer` test |
-| `cursor_ray_origin`, `cursor_ray_direction` | the ray through the cursor, simulation frame relative to the anchor | `mouseAimOnGround<SimAimFrame>` |
+| `cursor_ray_origin`, `cursor_ray_direction` | the ray through the cursor, simulation frame relative to the anchor | `mouseAimFromCursorRay<SimAimFrame>`, found exactly when `OGB_CONTROLS_CURSOR` is set |
 
 The signs, with their sources:
 - **Unreal's sticks and keys are up-positive.** Enhanced Input's `Gamepad_LeftY` and `Gamepad_RightY` are up-positive,
@@ -94,15 +92,17 @@ on the frame of the press.
 
 On a started client, `ogb_peer_frame` stages and publishes every driven brawler's sample before `host->frame` runs its
 steps (`stageControls`, `OgbCapi-guards.md` G-20). For each one, in Unreal's `updateGameThreadCache` order:
-1. `setCamForward` with the eye forward that `ogb_peer_camera` solved for this local index the frame before.
-   Unreal reads `PlayerCameraManager->GetCameraRotation()`, the camera's last-frame rotation. With no camera solved yet,
-   or after the camera reset, the sample keeps its last forward (og-brawler's default is `simFrame::kForward`).
+1. `setCamForward` with the view forward that `ogb_peer_camera` solved the frame before, for every local index the
+   camera listed: the director's one view, Solo or Shared (`OgbCapi-rationale.md` §12). Unreal reads
+   `PlayerCameraManager->GetCameraRotation()`, the camera's last-frame rotation. For an index the camera did not list,
+   with no camera solved yet, or after the camera reset, the sample keeps its last forward (og-brawler's default is
+   `simFrame::kForward`).
 2. With block-look on, `setMouseAim(0)`. Otherwise `noteCursor` (primary player with a cursor), then `setMouseAim` of
-   `mouseAimOnGround<SimAimFrame>(ray, plane point, guard up)`. The plane point is the render sink's applied position,
-   the capsule centre Unreal uses. The guard up is og-brawler's `poseFrameOf(...).guardUp`, the visual ground Unreal
-   takes from `vizGround()`. With no ray (no `OGB_CONTROLS_CURSOR`) or no applied pose, the aim is zero. That is
-   Unreal's defined behaviour for a failed deprojection once task 79 lands; before it, Unreal read uninitialized locals
-   there (gate 18's review, item 3). It does not describe a non-primary player while Unreal has a cursor (§6).
+   og-brawler's `mouseAimFromCursorRay<SimAimFrame>(found, ray origin, ray direction, plane point, guard up)`, the call
+   Unreal's input component makes since task 79. `found` is whether the controls carried a ray
+   (`OGB_CONTROLS_CURSOR`); without one the aim is zero, Unreal's defined behaviour for a failed deprojection. The plane
+   point is the render sink's applied position, the capsule centre Unreal uses; with no applied pose the aim is zero
+   too. The guard up is og-brawler's `poseFrameOf(...).guardUp`, the visual ground Unreal takes from `vizGround()`.
 3. `stageSample(steadySeconds(), loadRoutingSettings())`.
 4. `publishSample()`. Unreal publishes at its session's `sampleInput`; og-sim-host's `StdPort::sampleInput` is empty and
    lives in `extern/`, so the ABI publishes right after the stage, on the same frame thread, before the steps.
@@ -145,18 +145,15 @@ runs `FreeRunning`), so after `ogb_peer_frame` returns the record holds that fra
   (`g_moveStickDeadzone`, `g_aimStickDeadzone`) apply on both.
 - **Pixels.** `noteCursor`'s 8-pixel latch counts physical pixels in Unreal; the Bevy binding sends logical pixels times
   the window's scale factor, the same.
-- **Players 1 to 3** have no camera until task 57, so their camera forward stays `simFrame::kForward`.
-- **A non-primary player's mouse aim** (`impl/review_B4_17b.md` F3; gate 18's review, `impl/gates/UE-EQ2/review.md`,
-  item 3 and F2).
+- **Players 1 to 3** take the camera's forward while it lists them (task 57), so their sticks are relative to the
+  shared camera on screen.
+- **A non-primary player's mouse aim** (gate 18's review, item 3 and F2; task 57).
   - **The ABI follows Unreal:** `apply` keeps a cursor ray for any local index that sends one and notes the cursor only
     with `OGB_CONTROLS_PRIMARY`, as Unreal gates only `noteCursor` on `IsPrimaryPlayer`.
-  - **The Bevy binding sends a cursor for local index 0 only** (`controls_of`, task 17's "keyboard and mouse drive the
-    primary player only"). So players 1 to 3 have no ray, and `mouseAimOnPresentedGround` gives them zero aim. With no
-    input their latch stays on the mouse (`false`), no hold rule applies, and `stickRouting::aimDirection` falls through
-    to `normalize(flatten(camForward))`: world (0, 0, −1) until task 57 gives them a camera.
   - **Unreal** runs `DeprojectMousePositionToWorld` for every local player against the shared viewport cursor. While
-    the cursor is over the viewport, an idle second Unreal player aims at the cursor on its own ground plane; Bevy's does
-    not. With no cursor, Unreal's deprojection fails: today it reads uninitialized locals (gate 18's "an idle second
-    player aims right"), and task 79 makes it "no aim", which is what Bevy gives.
-  - So Bevy matches Unreal's defined no-cursor behaviour and differs where Unreal has a cursor. Whether Unreal's
-    projection becomes primary-only is the user's decision (gate 18's F2, queue item 18).
+    the cursor is over the viewport, an idle second Unreal player aims at the cursor on its own ground plane; with no
+    cursor, the deprojection fails and `mouseAimFromCursorRay` gives no aim (task 79).
+  - **The Bevy binding does the same since task 57:** `bevy_og_brawler`'s `MOUSE_AIM_PROJECTION` is
+    `EveryLocalPlayer`, so every Live index's controls carry the one cursor's ray (`BevyOgBrawler-rationale.md` §12).
+    Whether the projection becomes primary-only is the user's decision (queue item 18); in Bevy it is that one
+    constant.

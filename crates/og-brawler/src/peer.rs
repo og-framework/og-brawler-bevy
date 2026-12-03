@@ -201,7 +201,8 @@ impl Peer {
         check(unsafe { sys::ogb_peer_set_camera_settings(self.raw.as_ptr(), &raw) })
     }
 
-    /// Local player `local_index`'s solo camera after this frame at viewport `aspect`; `None` while it has no presented brawler.
+    /// The client's one viewport camera after this frame at `aspect`: og-brawler's director over every registered local
+    /// brawler with a presented pose; `None` while there is none. Every local index gets the same view.
     pub fn camera(&mut self, local_index: u8, aspect: f32) -> Result<Option<CameraView>> {
         let mut raw = sys::ogb_camera_view {
             struct_size: size_of::<sys::ogb_camera_view>() as u32,
