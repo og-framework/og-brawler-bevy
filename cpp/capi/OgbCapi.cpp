@@ -64,6 +64,7 @@
 #include "OGSimulation/SimulationFrame.h"
 #include "OGSimulation/StaticGeometry.h"
 #include "OGSimulation/StaticStreamPolicy.h"
+#include "OGSimulation/WorldAnchorRange.h"
 #include "OGSimulationJolt/JoltDeterminismFingerprint.h"
 #include "OGSimulationJolt/JoltRuntime.h"
 
@@ -383,10 +384,6 @@ constexpr uint32_t kMaxPolicyTicks = 600u;
 constexpr uint32_t kMaxStreamSlots = 4096u;
 constexpr uint64_t kHorizonEveryFrames = 500u;
 constexpr float kSeamHeightMetres = 1024.f;
-constexpr float kDefaultAnchorRangeMetres = 4000.f;
-constexpr double kMaxAnchorMetres = 16777216.0;
-static_assert(kMaxAnchorMetres == static_cast<double>(1u << 24u) && static_cast<double>(static_cast<float>(kMaxAnchorMetres)) == kMaxAnchorMetres,
-	"an anchor component, and its offset from the lattice origin, stays within 2^24 m: every integer up to there is exact in float");
 static_assert(offsetof(ogb_world_manifest, anchor_range_metres) == 108u && sizeof(ogb_world_manifest::anchor_range_metres) == 4u,
 	"anchor_range_metres is version 0's reserved0 of ogb_world_manifest, same bytes; its 0, every old caller's value, means the "
 	"default");
@@ -401,23 +398,9 @@ bool finiteDouble(double value)
 	return std::isfinite(value);
 }
 
-bool integerMetres(double value)
-{
-	return std::isfinite(value) && value == std::trunc(value) && std::fabs(value) <= kMaxAnchorMetres;
-}
-
-bool chunkAligned(double anchor, double origin, double chunkMetres)
-{
-	const double offset = anchor - origin;
-	if (!(std::fabs(offset) <= kMaxAnchorMetres))
-		return false;
-	const double chunks = offset / chunkMetres;
-	return chunks == std::trunc(chunks);
-}
-
 float anchorRangeOf(const ogb_world_manifest& manifest)
 {
-	return manifest.anchor_range_metres == 0.f ? kDefaultAnchorRangeMetres : manifest.anchor_range_metres;
+	return manifest.anchor_range_metres == 0.f ? worldAnchorRange::kDefaultRangeMetres : manifest.anchor_range_metres;
 }
 
 ogb_status validateManifest(const ogb_world_manifest* manifest)
@@ -458,9 +441,9 @@ ogb_status validateManifest(const ogb_world_manifest* manifest)
 	if (!std::isfinite(manifest->anchor_range_metres) || manifest->anchor_range_metres < 0.f)
 		return OGB_INVALID_ARGUMENT;
 	const double chunkMetres = static_cast<double>(manifest->cells_per_chunk) * static_cast<double>(manifest->spacing);
-	if (!integerMetres(manifest->anchor[0]) || !integerMetres(manifest->anchor[1]) || !integerMetres(manifest->anchor[2])
-		|| !chunkAligned(manifest->anchor[0], manifest->lattice_origin_x, chunkMetres)
-		|| !chunkAligned(manifest->anchor[2], manifest->lattice_origin_z, chunkMetres))
+	const glm::dvec3 anchor(manifest->anchor[0], manifest->anchor[1], manifest->anchor[2]);
+	if (worldAnchorRange::checkAnchor(anchor, manifest->lattice_origin_x, manifest->lattice_origin_z, chunkMetres)
+		!= worldAnchorRange::AnchorFault::None)
 		return OGB_BAD_ANCHOR;
 	if (static_cast<double>(manifest->min_height) - manifest->anchor[1] < -static_cast<double>(Game::kParkSnap))
 		return OGB_WORLD_TOO_DEEP;
@@ -469,15 +452,15 @@ ogb_status validateManifest(const ogb_world_manifest* manifest)
 
 ogb_status validateWorldRange(const ogb_peer_config& config, const ogb_world_manifest& manifest)
 {
-	const WorldAnchor anchor = ogbWorld::anchorOf(manifest);
-	const double limit = static_cast<double>(anchorRangeOf(manifest));
+	std::vector<glm::dvec3> spawnPoints;
+	spawnPoints.reserve(config.spawn_point_count);
 	for (uint32_t point = 0u; point < config.spawn_point_count; ++point)
 	{
 		const float (&xyz)[3] = config.spawn_points[point];
-		const glm::vec3 sim = anchor.toSim(glm::dvec3(xyz[0], xyz[1], xyz[2]));
-		if (ogbWorld::anchorDistance(sim) > limit)
-			return OGB_BEYOND_ANCHOR_RANGE;
+		spawnPoints.emplace_back(xyz[0], xyz[1], xyz[2]);
 	}
+	if (worldAnchorRange::firstBeyond(ogbWorld::anchorOf(manifest), spawnPoints, static_cast<double>(anchorRangeOf(manifest))))
+		return OGB_BEYOND_ANCHOR_RANGE;
 	return OGB_OK;
 }
 
@@ -801,7 +784,7 @@ struct ogb_peer
 	StdTraits::StaticData                      prototypeData = StdTraits::makeStaticData();
 	std::optional<ogb_world_manifest>          manifest;
 	WorldAnchor                                anchor;
-	std::optional<ogbWorld::AnchorRange>       anchorRange;
+	std::optional<worldAnchorRange::Crossings> anchorRange;
 	uint32_t                                   anchorRangeCrossings = 0u;
 	std::optional<ogbWorld::Streamer>          world;
 	uint32_t                                   offersRefused = 0u;
@@ -1197,7 +1180,7 @@ void noteHorizon(ogb_peer& peer)
 }
 
 void countBody(ogb_peer& peer, std::map<uint32_t, uint32_t>& counted, uint32_t simId, const glm::vec3& position, uint32_t tick,
-	std::vector<ogbWorld::CountedBody>& bodies)
+	std::vector<worldAnchorRange::CountedBody>& bodies)
 {
 	if (const auto known = peer.backedSince.find(simId); known != peer.backedSince.end())
 	{
@@ -1210,7 +1193,7 @@ void countBody(ogb_peer& peer, std::map<uint32_t, uint32_t>& counted, uint32_t s
 			static_cast<double>(position.x), static_cast<double>(position.y), static_cast<double>(position.z),
 			peer.isAuthority() ? "authority" : "client");
 	}
-	bodies.push_back(ogbWorld::CountedBody{ simId, position });
+	bodies.push_back(worldAnchorRange::CountedBody{ simId, position });
 	if (!peer.isAuthority())
 	{
 		// ⛔G-17  docs/OgbCapi-guards.md
@@ -1255,9 +1238,9 @@ void notePlacement(uint32_t simId, const glm::vec3& displayed, const ogbWorld::P
 	}
 }
 
-std::vector<ogbWorld::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
+std::vector<worldAnchorRange::CountedBody> policyBodies(ogb_peer& peer, uint32_t tick)
 {
-	std::vector<ogbWorld::CountedBody> bodies;
+	std::vector<worldAnchorRange::CountedBody> bodies;
 	std::map<uint32_t, uint32_t> counted;
 	if (peer.isAuthority())
 	{
@@ -1294,12 +1277,12 @@ void serviceWorld(ogb_peer& peer)
 	if (!peer.world.has_value() || !peer.world->started())
 		return;
 	const uint32_t tick = policyTickOf(peer);
-	const std::vector<ogbWorld::CountedBody> counted = policyBodies(peer, tick);
+	const std::vector<worldAnchorRange::CountedBody> counted = policyBodies(peer, tick);
 	std::vector<glm::vec3> bodies;
 	bodies.reserve(counted.size());
-	for (const ogbWorld::CountedBody& body : counted)
+	for (const worldAnchorRange::CountedBody& body : counted)
 		bodies.push_back(body.position);
-	for (const ogbWorld::RangeCrossing& crossing : peer.anchorRange->frame(counted))
+	for (const worldAnchorRange::RangeCrossing& crossing : peer.anchorRange->frame(counted))
 	{
 		++peer.anchorRangeCrossings;
 		logWorldLine("[Warning][Anchor.Range] simId=%u distance=%.3f limit=%.3f tick=%u", crossing.simId, crossing.distance,
@@ -2749,7 +2732,7 @@ extern "C" ogb_status ogb_world_manifest_init(ogb_world_manifest* manifest)
 	manifest->client_lead_ticks = 6u;
 	manifest->input_delay_ticks = 7u;
 	manifest->margin_ticks = 4u;
-	manifest->anchor_range_metres = kDefaultAnchorRangeMetres;
+	manifest->anchor_range_metres = worldAnchorRange::kDefaultRangeMetres;
 	return OGB_OK;
 }
 

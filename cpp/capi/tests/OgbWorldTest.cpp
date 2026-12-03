@@ -22,6 +22,7 @@
 #include "../OgbWorldStream.h"
 #include "OgbCapiTestKit.h"
 #include "og_brawler.h"
+#include "OGSimulation/WorldAnchorRange.h"
 
 static_assert(offsetof(ogb_world_manifest, provider_identity) == 112u, "ogb_world_manifest::provider_identity starts at byte 112");
 static_assert(offsetof(ogb_world_offer, content_hash) == 72u, "ogb_world_offer::content_hash starts at byte 72");
@@ -1422,12 +1423,12 @@ TEST_CASE("OgbWorld.HeightsAndTheGridAreRebasedOnTheAnchorsDatum", "[ogb]")
 
 TEST_CASE("OgbWorld.TheAnchorRangeCountsEachOutwardCrossingOnce", "[ogb]")
 {
-	ogbWorld::AnchorRange range(100.0);
-	const auto at = [](std::uint32_t simId, float x) { return ogbWorld::CountedBody{ simId, glm::vec3(x, 0.f, 0.f) }; };
-	const auto crossings = [&](std::vector<ogbWorld::CountedBody> bodies)
+	worldAnchorRange::Crossings range(100.0);
+	const auto at = [](std::uint32_t simId, float x) { return worldAnchorRange::CountedBody{ simId, glm::vec3(x, 0.f, 0.f) }; };
+	const auto crossings = [&](std::vector<worldAnchorRange::CountedBody> bodies)
 	{
 		std::vector<std::uint32_t> ids;
-		for (const ogbWorld::RangeCrossing& crossing : range.frame(bodies))
+		for (const worldAnchorRange::RangeCrossing& crossing : range.frame(bodies))
 			ids.push_back(crossing.simId);
 		return ids;
 	};
@@ -1439,12 +1440,61 @@ TEST_CASE("OgbWorld.TheAnchorRangeCountsEachOutwardCrossingOnce", "[ogb]")
 	CHECK(crossings({ at(1u, 150.f), at(2u, -101.f) }) == Ids{ 1u });
 	CHECK(crossings({ at(2u, -101.f) }) == Ids{});
 	CHECK(crossings({ at(1u, 150.f), at(2u, -101.f), at(3u, 0.f) }) == Ids{ 1u });
-	const std::vector<ogbWorld::CountedBody> diagonal{ ogbWorld::CountedBody{ 4u, glm::vec3(60.f, 80.f, 1.f) } };
-	const std::vector<ogbWorld::RangeCrossing> distance = range.frame(diagonal);
+	const std::vector<worldAnchorRange::CountedBody> diagonal{ worldAnchorRange::CountedBody{ 4u, glm::vec3(60.f, 80.f, 1.f) } };
+	const std::vector<worldAnchorRange::RangeCrossing> distance = range.frame(diagonal);
 	REQUIRE(distance.size() == 1u);
 	CHECK(std::fabs(distance.front().distance - std::sqrt(60.0 * 60.0 + 80.0 * 80.0 + 1.0)) < 1e-9);
 	CHECK(range.beyond(glm::vec3(100.f, 0.f, 0.f)) == false);
 	CHECK(range.beyond(glm::vec3(0.f, 0.f, -100.01f)) == true);
+}
+
+TEST_CASE("OgbWorld.AtTheAnchorRangeBoundaryThePointAtTheLimitIsInsideAndOneMetreFartherIsBeyond", "[ogb]")
+{
+	using BoundaryRange = worldAnchorRange::Crossings;
+	using BoundaryBody = worldAnchorRange::CountedBody;
+	const ogb_world_manifest farAnchor = anchoredManifest(kTestAnchor, 0.0, kTestAnchor);
+	const float anchor = static_cast<float>(kTestAnchor);
+	const auto startStatus = [&](float range, const glm::vec3& offset)
+	{
+		ogb_world_manifest manifest = farAnchor;
+		manifest.anchor_range_metres = range;
+		ogb_peer_config config = authorityConfig();
+		setSpawnPoints(config, { { anchor + 20.f, 3.f, anchor + 20.f }, { anchor + offset.x, offset.y, anchor + offset.z } });
+		const ogb_status identity = configWorldIdentityStatus(config, manifest);
+		CHECK(createWorldStatus(config, manifest) == identity);
+		return identity;
+	};
+	for (const float range : { 0.f, 4000.f, 100.f })
+	{
+		const float limit = range == 0.f ? 4000.f : range;
+		INFO("range " << range << ", limit " << limit);
+		const glm::vec3 diagonal(limit * 3.f / 5.f, 0.f, limit * 4.f / 5.f);
+		for (const glm::vec3& axis : { glm::vec3(1.f, 0.f, 0.f), glm::vec3(0.f, 0.f, -1.f), glm::vec3(0.f, 1.f, 0.f) })
+		{
+			INFO("axis (" << axis.x << ", " << axis.y << ", " << axis.z << ")");
+			CHECK(startStatus(range, axis * (limit - 1.f)) == OGB_OK);
+			CHECK(startStatus(range, axis * limit) == OGB_OK);
+			CHECK(startStatus(range, axis * (limit + 1.f)) == OGB_BEYOND_ANCHOR_RANGE);
+		}
+		CHECK(startStatus(range, diagonal) == OGB_OK);
+
+		BoundaryRange running(static_cast<double>(limit));
+		CHECK(running.beyond(glm::vec3(limit - 1.f, 0.f, 0.f)) == false);
+		CHECK(running.beyond(glm::vec3(0.f, 0.f, -limit)) == false);
+		CHECK(running.beyond(diagonal) == false);
+		CHECK(running.beyond(glm::vec3(0.f, limit + 1.f, 0.f)) == true);
+		const std::vector<BoundaryBody> atTheLimit{ BoundaryBody{ 1u, glm::vec3(limit, 0.f, 0.f) },
+			BoundaryBody{ 2u, glm::vec3(0.f, 0.f, -(limit - 1.f)) }, BoundaryBody{ 3u, diagonal } };
+		CHECK(running.frame(atTheLimit).empty());
+		const std::vector<BoundaryBody> oneMetreOut{ BoundaryBody{ 1u, glm::vec3(limit + 1.f, 0.f, 0.f) },
+			BoundaryBody{ 2u, glm::vec3(0.f, 0.f, -limit) }, BoundaryBody{ 3u, glm::vec3(0.f, limit + 1.f, 0.f) } };
+		const auto crossings = running.frame(oneMetreOut);
+		REQUIRE(crossings.size() == 2u);
+		CHECK(crossings[0].simId == 1u);
+		CHECK(crossings[0].distance == static_cast<double>(limit) + 1.0);
+		CHECK(crossings[1].simId == 3u);
+		CHECK(crossings[1].distance == static_cast<double>(limit) + 1.0);
+	}
 }
 
 TEST_CASE("OgbWorld.AWorldOfMoreThan4096SlotsIsRefused", "[ogb]")

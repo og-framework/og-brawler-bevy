@@ -181,12 +181,6 @@ inline WorldAnchor anchorOf(const ogb_world_manifest& manifest)
 	return WorldAnchor{ glm::dvec3(canonicalZero(manifest.anchor[0]), canonicalZero(manifest.anchor[1]), canonicalZero(manifest.anchor[2])) };
 }
 
-inline double anchorDistance(const glm::vec3& sim)
-{
-	const glm::dvec3 offset(sim);
-	return std::sqrt(offset.x * offset.x + offset.y * offset.y + offset.z * offset.z);
-}
-
 struct Lattice
 {
 	double      originX = 0.0;
@@ -762,47 +756,5 @@ private:
 	uint64_t                                    m_changeIndex = 0u;
 	uint32_t                                    m_tick = 0u;
 	bool                                        m_started = false;
-};
-
-struct CountedBody
-{
-	uint32_t  simId = 0u;
-	glm::vec3 position{ 0.f };
-};
-
-struct RangeCrossing
-{
-	uint32_t simId = 0u;
-	double   distance = 0.0;
-};
-
-class AnchorRange
-{
-public:
-	explicit AnchorRange(double limitMetres) : m_limitMetres(limitMetres) {}
-
-	double limitMetres() const { return m_limitMetres; }
-	bool beyond(const glm::vec3& sim) const { return anchorDistance(sim) > m_limitMetres; }
-
-	std::vector<RangeCrossing> frame(std::span<const CountedBody> bodies)
-	{
-		std::vector<RangeCrossing> crossings;
-		std::map<uint32_t, bool> beyondNow;
-		for (const CountedBody& body : bodies)
-		{
-			const double distance = anchorDistance(body.position);
-			const bool out = distance > m_limitMetres;
-			const auto before = m_beyond.find(body.simId);
-			if (out && (before == m_beyond.end() || !before->second))
-				crossings.push_back(RangeCrossing{ body.simId, distance });
-			beyondNow[body.simId] = out;
-		}
-		m_beyond = std::move(beyondNow);
-		return crossings;
-	}
-
-private:
-	double                   m_limitMetres = 0.0;
-	std::map<uint32_t, bool> m_beyond;
 };
 } // namespace ogbWorld

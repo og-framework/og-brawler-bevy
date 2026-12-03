@@ -466,7 +466,9 @@ every peer (the standin's `--anchor`).
 - `ogb_world_manifest::anchor` (f64 ×3, unchanged in place). X and Z are whole chunks from the lattice origin, Y is an
   integer datum, every component finite and within 2^24 m (and so is each offset from the origin), else
   `OGB_BAD_ANCHOR` (16), from `ogb_world_identity`, `ogb_peer_config_world_identity` and `ogb_peer_create_world`. Within
-  2^24 m every integer is exact in f32, which is what keeps a chunk-aligned offset exact.
+  2^24 m every integer is exact in f32, which is what keeps a chunk-aligned offset exact. The decision is og-sim's
+  `worldAnchorRange::checkAnchor` (task 31 lifted it from here; task 31b deleted the copy); any fault it names is
+  `OGB_BAD_ANCHOR`.
 - **The park height.** A manifest whose minimum height lies more than 500 m below the anchor's datum
   (`min_height − A.y < −500`) is refused with `OGB_WORLD_TOO_DEEP` (17). 500 m is the presenter's park snap,
   `Game::kParkSnap` (−0.5 · `kParkHeight`), read from the game type, so the check moves with it. A parked body (a pooled
@@ -476,17 +478,19 @@ every peer (the standin's `--anchor`).
   in the sim frame. The check is on the minimum height as the criterion states, not on the kill plane `min − margin`:
   with the default 5 m margin a body can fall up to 5 m below −500 m before ring-out.
 - **The anchor range.** `ogb_world_manifest::anchor_range_metres` (f32, byte 108, version 0's `reserved0`) is the limit;
-  0, every version 0 caller's value, means the default 4000 m, which `ogb_world_manifest_init` writes. Non-finite or
+  0, every version 0 caller's value, means the default 4000 m (og-sim's `worldAnchorRange::kDefaultRangeMetres`), which
+  `ogb_world_manifest_init` writes. Non-finite or
   negative is `OGB_INVALID_ARGUMENT`. Task 14 sets it. It is not in the identity (§3).
-  - **At start:** a config spawn point farther than the limit from A (3-D distance in the sim frame) refuses
-    `ogb_peer_create_world` and `ogb_peer_config_world_identity` with `OGB_BEYOND_ANCHOR_RANGE` (18). og-brawler's
+  - **At start:** a config spawn point farther than the limit from A (3-D distance in the sim frame, strictly: a point
+    exactly at the limit is inside) refuses `ogb_peer_create_world` and `ogb_peer_config_world_identity` with
+    `OGB_BEYOND_ANCHOR_RANGE` (18). The decision is og-sim's `worldAnchorRange::firstBeyond` over the spawn points. og-brawler's
     `WorldConfig` refuses the same for og-terrain's manifest spawn points and match area (its centre's distance plus its
     radius), which the C manifest does not carry: in `from_manifest`, `identity`, `PeerConfig::identity` and
     `Peer::create` (`WorldConfig::reach_metres`).
   - **While running:** each frame, every counted body (§5) is measured; a body that crosses outward is counted in
     `ogb_counters::anchor_range_crossings` and logged once, `[Warning][Anchor.Range] simId=… distance=… limit=… tick=…`.
     It is not refused. A body that comes back inside and crosses again is logged again; a body that drops out of the
-    counted set and reappears beyond the limit is a new crossing (`ogbWorld::AnchorRange`, a per-frame map like
+    counted set and reappears beyond the limit is a new crossing (og-sim's `worldAnchorRange::Crossings`, a per-frame map like
     `backedSince`'s rebuild).
 - `ogb_peer_anchor(peer, out[3])` returns A (0 for a floor peer).
 - `[Anchor] world=(x,y,z) role=… range=…` is logged at creation on every peer, before the world lines.
@@ -502,7 +506,7 @@ every peer (the standin's `--anchor`).
 | the kill plane, default or override | world → sim | `simKillPlaneOf` |
 | the seam check's reach | world → sim | `logWorldStart`, through `simHeight` |
 | a pose's `world` | sim → world | `ogb_peer_poses`: `WorldAnchor::toWorld(local)`, f64 |
-| the anchor-distance checks | in the sim frame | `validateWorldRange` (start), `AnchorRange::frame` (running) |
+| the anchor-distance checks | in the sim frame | `validateWorldRange` through `worldAnchorRange::firstBeyond` (start), `worldAnchorRange::Crossings::frame` (running) |
 
 The C side does not narrow a world coordinate to f32 before the subtraction, nor build a pose's `world` without the
 anchor in double (G-12 and G-13 in `OgbCapi-guards.md`). The Bevy plugin
@@ -528,7 +532,10 @@ c in ±2 on both axes with P = 3, and differs with P = 5.
   0, ±29 952, ±99 968; every corner of ±64 chunks equals the double offset exactly, with spacing 1 and with spacing
   1 + 2⁻¹⁶, whose world corners are not f32-exact; with spacing 1 the policy grid's bounds equal the corners);
   `APoseRoundTripsWorldToSimToWorldWithinOneUlpOfTheSimValue`; `HeightsAndTheGridAreRebasedOnTheAnchorsDatum`;
-  `TheAnchorRangeCountsEachOutwardCrossingOnce`.
+  `TheAnchorRangeCountsEachOutwardCrossingOnce`;
+  `AtTheAnchorRangeBoundaryThePointAtTheLimitIsInsideAndOneMetreFartherIsBeyond` (task 31b: at the default, 4000 and
+  100 m, on +X, −Z and +Y, limit − 1, the limit and a 3-4-5 diagonal at the limit are accepted at start and
+  limit + 1 is refused; the running check counts only the bodies at limit + 1, each at distance limit + 1).
 - `OgbWorldSessionTest.cpp`: `AtAnAnchorAClientDropsOntoTheTerrainAndPosesComeOutInWorldMetres` at (29952, 0, 29952) and
   (−99968, 3, 99968): the drop and rest of §10 in the sim frame, `world == A + local` (in double) for the own pose on both
   peers, the two `[Anchor]` lines; `AWalkingBrawlersWorldPositionIsItsLocalOnePlusTheAnchorInDouble` (at −99 968 m the
