@@ -4,8 +4,10 @@
 <!-- lint-external-ref: Window::set_cursor_position -- a method of Bevy 0.19.1's Window (bevy_window), not a name of this tree -->
 <!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
 <!-- lint-external-ref: vec_map -- a crates.io package gilrs depends on, listed in Cargo.lock, not a name of this tree -->
+<!-- lint-external-ref: SessionRoot -- a key of og-tools' og-project.psd1 schema (og-project.psd1 here), not a name of this tree -->
+<!-- lint-external-ref: PlaceWindow -- a key of og-tools' og-project.psd1 schema (og-project.psd1 here), not a name of this tree -->
 
-For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13; the HUD, task 37b, §14; the kill plane and host-run matches, task 29, §15): the stand-in host. One process is one peer (design D4): an
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13; the HUD, task 37b, §14; the kill plane and host-run matches, task 29, §15; og-tools' project file, task 84a, §16): the stand-in host. One process is one peer (design D4): an
 authority (`--server`) or a client (`--client`), each a Bevy app of `bevy_og_brawler`'s plugin (`BevyOgBrawler-rationale.md`)
 and either `MinimalPlugins` (headless) or, for a client without `--headless`, Bevy's `DefaultPlugins` and a window (§9). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
@@ -392,3 +394,28 @@ screenshots of one player, two local players and the cap notice are in its impl 
   and `PeerCommand(StopMatch)` (`BevyOgBrawler-rationale.md` §15). A script with `match` steps without
   `--host-spawns` is a usage error, as is `--host-spawns` on a client.
 - Every peer logs the events the plugin polls as `[OgBevy.Event]`; the stand-in adds nothing to them.
+
+## 16. Building and playing with og-tools (task 84a)
+
+`og-project.psd1` at the repository root describes the stand-in to og-tools, so `ogbuild` and `ogplaytest`, run anywhere
+in this repository, build it and start a local session. The schema and the routing are in og-tools' README ("Builds and
+playtests from `og-project.psd1`").
+
+- **`ogbuild`** runs `cargo build -p standin` at the root with `OGB_SOURCE_ROOT` unset, so it always builds from
+  `extern/` (`OgbBuild-rationale.md` §6), even in a terminal that set it. Its log goes to `target\ogbuild`.
+- **`ogplaytest`** starts the profile's server, then its clients 2 s later. A client waits up to its `--ready-timeout`
+  (20 s by default) for the session, so a short lead is enough. The port is 7777.
+  - **`default`**: a server and two windowed `--devices` clients.
+  - **`solo`**: a server and one client.
+  - **`far`**: `default` with task 20's far-world flags on every process (`--terrain-seed 7`, `--spawn-centre`,
+    `--spawn-clearance`, `--anchor`, `--grid-k 16`).
+- **Logs.** Each process gets `--tag <Tag> --role <Name>`, with `<Name>` `server` or `client<N>`. The stand-in then writes
+  its own log (§3) at `runs/<Tag>/<Name>.log`, which is the session log og-tools reports (`SessionRoot` is `runs`, and
+  `Log = 'Program'` leaves each console window to the process). Screenshots go to `runs/<Tag>/screenshots`, named by role.
+- **Windows.** The stand-in takes no window position, so og-tools moves each client's window once it opens
+  (`PlaceWindow`): side by side from the screen's left edge, at y = 40.
+- **To stop**, close the client windows, then the server's console window (or press Ctrl+Break in it). The stand-in
+  installs no console handler, so a Ctrl+C that reaches it ends it too; a shell that ignores Ctrl+C passes that on to
+  the processes it starts.
+- **`ogplaytest -Join`** adds a client to the newest folder under `runs/`. The scenario harness writes there too, so pass
+  the session's `-Tag` when another run may be newer.
