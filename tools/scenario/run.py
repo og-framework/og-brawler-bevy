@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coop  # noqa: E402
 import duel  # noqa: E402
+import host_match  # noqa: E402
 import scenario  # noqa: E402
 import terrain_walk  # noqa: E402
 
@@ -218,6 +219,32 @@ def duel_timeline(launcher, epoch_file, events, plan):
     return epoch
 
 
+def host_match_timeline(launcher, epoch_file, events):
+    server = launcher.launch("server")
+    events["server_ready"] = wait_for_line(launcher.log_of("server"), "[Standin.Ready]", server,
+                                           host_match.GIVE_UP_SECONDS)
+    time.sleep(host_match.WARMUP_SECONDS)
+    epoch = time.time()
+    write_atomically(epoch_file, "%.6f\n" % epoch)
+    print("%s epoch %.6f written" % (time.strftime("%H:%M:%S"), epoch), flush=True)
+    processes = {role: launcher.launch(role) for role in host_match.CLIENTS}
+    for role, process in processes.items():
+        events["%s_own" % role] = wait_for_line(launcher.log_of(role), "[Standin.Own]", process,
+                                                host_match.GIVE_UP_SECONDS)
+    launcher.wait_all(epoch + host_match.seconds_of(host_match.SERVER_QUIT_TICK) + host_match.GIVE_UP_SECONDS)
+    return epoch
+
+
+def parse_kill_plane(text):
+    try:
+        height = float(text)
+    except ValueError:
+        height = math.nan
+    if not math.isfinite(height):
+        raise argparse.ArgumentTypeError("%s: not a finite height" % text)
+    return height
+
+
 def parse_grid_k(text):
     if text == "none":
         return None
@@ -264,7 +291,8 @@ def coop_extra_args(max_local_players):
 
 def main():
     parser = argparse.ArgumentParser(description="Runs a headless scenario as processes.")
-    parser.add_argument("scenario", nargs="?", choices=("default", "coop", "terrain_walk", "duel"), default="default",
+    parser.add_argument("scenario", nargs="?", choices=("default", "coop", "terrain_walk", "duel", "host_match"),
+                        default="default",
                         help="default: task 6's leave and rejoin; coop: two local players on client 1; terrain_walk: "
                              "streamed terrain, a walk across chunk edges; duel: two clients fight far from the origin, "
                              "walk away, and a third client joins")
@@ -300,6 +328,8 @@ def main():
     parser.add_argument("--bind", type=parse_address, default=None,
                         help="duel: the address every peer binds (default 0.0.0.0, LAN-ready; 127.0.0.1 for an "
                              "executable the firewall has no rule for)")
+    parser.add_argument("--kill-plane", type=parse_kill_plane, default=None,
+                        help="duel: every peer's ring-out plane, world metres (default og-brawler's, below the terrain)")
     parser.add_argument("--allow-busy", action="store_true",
                         help="run while a game or an editor runs; the busy list goes into run.json")
     args = parser.parse_args()
@@ -324,9 +354,9 @@ def main():
             return 2
     if args.scenario != "duel" and (args.grid_k != duel.GRID_K or args.walk_seconds is not None or args.no_combat
                                     or args.server_address != "127.0.0.1" or args.bind is not None
-                                    or args.late_provider_delay is not None):
-        print("run.py: --grid-k, --walk-seconds, --no-combat, --server-address, --bind and --late-provider-delay are "
-              "the duel scenario's", file=sys.stderr)
+                                    or args.late_provider_delay is not None or args.kill_plane is not None):
+        print("run.py: --grid-k, --walk-seconds, --no-combat, --server-address, --bind, --late-provider-delay and "
+              "--kill-plane are the duel scenario's", file=sys.stderr)
         return 2
     if args.late_provider_delay is not None and not (math.isfinite(args.late_provider_delay)
                                                      and args.late_provider_delay > 0.0):
@@ -346,7 +376,8 @@ def main():
     if args.scenario == "default" and args.max_local_players != coop.MAX_LOCAL_PLAYERS:
         print("run.py: --max-local-players is the coop scenario's control", file=sys.stderr)
         return 2
-    plan = {"coop": coop, "terrain_walk": terrain_walk, "duel": duel}.get(args.scenario, scenario)
+    plan = {"coop": coop, "terrain_walk": terrain_walk, "duel": duel, "host_match": host_match}.get(args.scenario,
+                                                                                                    scenario)
     script_text = duel_plan.script_text if duel_plan is not None else plan.script_text
 
     repo = Path(args.repo).resolve()
@@ -381,6 +412,8 @@ def main():
     extra_args = None
     if args.scenario == "coop":
         extra_args = coop_extra_args(args.max_local_players)
+    elif args.scenario == "host_match":
+        extra_args = {"server": list(host_match.SERVER_ARGS)}
     elif args.scenario == "terrain_walk":
         extra_args = terrain_extra_args(args.bad_terrain_seed, args.provider_delay, args.anchor, args.client_anchor,
                                         args.anchor_range)
@@ -388,6 +421,9 @@ def main():
         extra_args = {role: duel.peer_args(args.grid_k) for role in duel.ROLES}
         if args.late_provider_delay is not None:
             extra_args[duel.LATE_CLIENT] += ["--provider-delay", "%g" % args.late_provider_delay]
+        if args.kill_plane is not None:
+            for role in duel.ROLES:
+                extra_args[role] += ["--kill-plane", repr(args.kill_plane)]
         launcher = Launcher(exe, repo, run_dir, args.tag, epoch_file, server_port, None, extra_args,
                             server_address=args.server_address, bind=args.bind or duel.BIND)
     else:
@@ -399,6 +435,8 @@ def main():
         epoch = coop_timeline(launcher, epoch_file, events)
     elif args.scenario == "terrain_walk":
         epoch = terrain_timeline(launcher, epoch_file, events)
+    elif args.scenario == "host_match":
+        epoch = host_match_timeline(launcher, epoch_file, events)
     else:
         epoch = default_timeline(launcher, epoch_file, events)
 
@@ -430,6 +468,7 @@ def main():
         record["join_tick"] = duel_plan.join_tick
         record["server_address"] = args.server_address
         record["late_provider_delay"] = args.late_provider_delay
+        record["kill_plane"] = args.kill_plane
         record["bind"] = launcher.bind
     record["allow_busy"] = args.allow_busy
     write_atomically(run_dir / "run.json", json.dumps(record, indent=2) + "\n")

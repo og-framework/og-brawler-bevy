@@ -123,6 +123,14 @@ impl PeerConfig {
         self
     }
 
+    /// Whether the authority seats each connection's primary brawler as it connects (the default); off, a host seats them
+    /// with match commands.
+    #[must_use]
+    pub fn seat_primary_on_connect(mut self, seat: bool) -> PeerConfig {
+        self.raw.seat_primary_on_connect = u32::from(seat);
+        self
+    }
+
     /// The most brawlers the authority seats, 1 to 8; a client uses it only in its session-full notice.
     #[must_use]
     pub fn max_players(mut self, count: u32) -> PeerConfig {

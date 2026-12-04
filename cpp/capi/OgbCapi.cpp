@@ -799,6 +799,20 @@ struct ogb_peer
 	uint32_t                                   horizonInputDelay = 0u;
 	uint64_t                                   horizonFrames = 0u;
 	ogbCapi::StreamedChanges                   streamedChanges;
+	ogbEvents::StepTap                         stepTap;
+	ogbEvents::DeriveConfig                    deriveConfig;
+	ogbEvents::StepBatch                       stepBatch;
+	std::map<uint32_t, uint32_t>               streamRead;
+	ogbEvents::Inbox                           eventInbox;
+	ogbEvents::Ledger                          events;
+	uint64_t                                   inboxDropsLogged = 0u;
+	uint64_t                                   queueDropsLogged = 0u;
+	uint64_t                                   lateConfirmationsLogged = 0u;
+	bool                                       matchRunning = false;
+	std::set<uint32_t>                         connected;
+	std::set<uint32_t>                         connectionsLeft;
+	std::set<uint32_t>                         matchSpawned;
+	std::map<std::pair<uint32_t, uint8_t>, uint32_t> commanded;
 	std::unique_ptr<ognet::BsdDatagramBackend> backend;
 	std::optional<Host>                        host;
 	double                                     lastFrameSeconds = 0.0;
@@ -850,6 +864,14 @@ void checkMemberOrder()
 	static_assert(__builtin_offsetof(ogb_peer, streamedChanges) < __builtin_offsetof(ogb_peer, host),
 		"ogb_peer members destruct in REVERSE declaration order. The host's world host holds a pointer to the peer's "
 		"StreamedChanges and drains it on its step thread until it is destroyed: keep streamedChanges < host");
+	static_assert(__builtin_offsetof(ogb_peer, stepTap) < __builtin_offsetof(ogb_peer, host)
+			&& __builtin_offsetof(ogb_peer, deriveConfig) < __builtin_offsetof(ogb_peer, host)
+			&& __builtin_offsetof(ogb_peer, stepBatch) < __builtin_offsetof(ogb_peer, host)
+			&& __builtin_offsetof(ogb_peer, streamRead) < __builtin_offsetof(ogb_peer, host)
+			&& __builtin_offsetof(ogb_peer, eventInbox) < __builtin_offsetof(ogb_peer, host),
+		"ogb_peer members destruct in REVERSE declaration order. The host's world host calls the peer's StepTap after each "
+		"step, and the tap reads deriveConfig and writes stepBatch, streamRead and eventInbox on the step thread until the "
+		"host is destroyed: keep them < host");
 }
 
 template <typename FunctionT>
@@ -928,9 +950,17 @@ void countAuthorityConnections(ogb_peer& peer)
 	for (const ognet::ConnectionEvent& event : peer.host->endpoint().takeConnectionEvents())
 	{
 		if (event.kind == ognet::ConnectionEventKind::Connected)
+		{
 			++peer.joined;
+			peer.connected.insert(event.id);
+		}
 		else if (event.kind == ognet::ConnectionEventKind::Disconnected)
+		{
 			++peer.left;
+			peer.connected.erase(event.id);
+			peer.matchSpawned.erase(event.id);
+			peer.connectionsLeft.insert(event.id);
+		}
 	}
 }
 
@@ -1105,6 +1135,12 @@ void serviceClientFrame(ogb_peer& peer)
 			peer.ownSimId = *own;
 		return;
 	}
+	// ⛔G-29  docs/OgbCapi-guards.md
+	if (const std::optional<uint32_t> own = ownSimIdOf(peer); own.has_value() && *own != peer.ownSimId)
+	{
+		logLocalPlayerLine("[OgbCapi.Own] own_sim_id %u -> %u: the authority seated this client's primary again", peer.ownSimId, *own);
+		peer.ownSimId = *own;
+	}
 	peer.host->adoptRoster([&peer](uint32_t) { return StdTraits::makeSimulatable(peer.prototypeData); },
 		[&peer](uint32_t simId) { return localProviderOf(peer, simId); },
 		[&peer](uint32_t simId, const ogbCapi::Game::StateType& state, uint32_t authorityTick) -> bool
@@ -1113,11 +1149,17 @@ void serviceClientFrame(ogb_peer& peer)
 		keepListedStarts(peer);
 }
 
+void serviceEvents(ogb_peer& peer, bool forgetLeavers);
+
 void stopHost(ogb_peer& peer)
 {
+	const bool started = peer.phase == OGB_PHASE_STARTED;
 	peer.host->close();
 	peer.host->stopSession();
 	peer.phase = OGB_PHASE_STOPPED;
+	peer.matchRunning = false;
+	if (started)
+		serviceEvents(peer, false);
 }
 
 void postWorldReport(ogb_peer& peer, const ogbWorld::FrameReport& report, uint32_t tick)
@@ -1850,6 +1892,218 @@ extern "C" ogb_status ogb_peer_config_world_identity(const ogb_peer_config* conf
 
 namespace
 {
+constexpr uint32_t kEventResolveTicks = 12u;
+
+static_assert(kEventResolveTicks < static_cast<uint32_t>(kHitFlinchDuration * ogbCapi::BrawlerBevyNetConfig::tickFrequencyHz),
+	"a client resolves a predicted event NEVER_CONFIRMED once its brawler's authority stream is kEventResolveTicks past the "
+	"event's tick; a hit stays derivable from the authority's states for its whole flinch, so the stream passes through the "
+	"hit's window before the client gives up on it");
+
+template <typename... ValuesT>
+void logEventLine(const char* format, ValuesT... values)
+{
+	char line[256];
+	std::snprintf(line, sizeof(line), format, values...);
+	ogsimhoststd::logLine(line);
+}
+
+const char* eventKindName(uint32_t kind)
+{
+	switch (kind)
+	{
+	case OGB_EVENT_RINGOUT_DEATH: return "ringout_death";
+	case OGB_EVENT_RESPAWN:       return "respawn";
+	case OGB_EVENT_HIT:           return "hit";
+	default:                      return "unknown";
+	}
+}
+
+const char* eventStateName(uint32_t confirmed)
+{
+	switch (confirmed)
+	{
+	case OGB_EVENT_PREDICTED:       return "predicted";
+	case OGB_EVENT_CONFIRMED:       return "confirmed";
+	case OGB_EVENT_NEVER_CONFIRMED: return "never_confirmed";
+	default:                        return "unknown";
+	}
+}
+
+void readAuthorityStream_Step(ogb_peer& peer, const ogbCapi::Host::RuntimeType::Storage& storage, ogbEvents::StepBatch& batch)
+{
+	auto* const client = peer.host->lanes().client();
+	if (client == nullptr)
+		return;
+	storage.forEachSimulatable<SimulatableBrawler>([&](uint32_t simId, const SimulatableBrawler&)
+	{
+		const auto* const channel = client->channel(static_cast<uint8_t>(simId));
+		if (channel == nullptr)
+			return;
+		const CorrectionStateBuffer& buffer = channel->getSyncedCorrectionStateBuffer();
+		if (buffer.usedBytes() < correctionStateBuffer::kHeaderBytes)
+			return;
+		const uint32_t authorityTick = buffer.readFromBuffer<uint32_t>(correctionStateBuffer::kTickOffset);
+		const auto [read, first] = peer.streamRead.try_emplace(simId, authorityTick);
+		if (!first && read->second == authorityTick)
+			return;
+		read->second = authorityTick;
+		simulatableBrawler::State state{};
+		buffer.readInto(state);
+		ogbEvents::derive(simId, authorityTick, state, peer.deriveConfig, ogbEvents::Source::Authority, batch.authority);
+		batch.stream.push_back(ogbEvents::StreamTick{ simId, authorityTick });
+	});
+}
+
+void observeStep_Step(ogb_peer& peer, const TickOutcome& outcome)
+{
+	ogbEvents::StepBatch& batch = peer.stepBatch;
+	const auto& storage = peer.host->runtime().storage();
+	// ⛔G-31  docs/OgbCapi-guards.md
+	std::vector<ogbEvents::Observation>& own = peer.isAuthority() ? batch.authority : batch.predicted;
+	const ogbEvents::Source source = peer.isAuthority() ? ogbEvents::Source::Authority : ogbEvents::Source::Predicted;
+	storage.forEachSimulatable<SimulatableBrawler>([&](uint32_t simId, const SimulatableBrawler& brawler)
+	{
+		ogbEvents::derive(simId, outcome.tick, brawler.getAllState().getState(), peer.deriveConfig, source, own);
+	});
+	if (!peer.isAuthority())
+		readAuthorityStream_Step(peer, storage, batch);
+	if (!batch.authority.empty() || !batch.predicted.empty() || !batch.stream.empty())
+		peer.eventInbox.post(batch);
+}
+
+void logEventRecord(const ogbEvents::Record& record)
+{
+	const ogbEvents::Observation& observation = record.observation;
+	logEventLine("[OgbCapi.Event] tick=%u kind=%s id=%u other=%u state=%s was_predicted=%u observed=%u local=(%.3f,%.3f,%.3f)",
+		observation.tick, eventKindName(observation.kind), observation.simId, observation.otherId, eventStateName(record.confirmed),
+		(record.flags & OGB_EVENT_WAS_PREDICTED) != 0u ? 1u : 0u, observation.observedTick, static_cast<double>(observation.position.x),
+		static_cast<double>(observation.position.y), static_cast<double>(observation.position.z));
+}
+
+void serviceEvents(ogb_peer& peer, bool forgetLeavers)
+{
+	peer.events.apply(peer.eventInbox.take());
+	if (!peer.isAuthority())
+		peer.events.resolve(kEventResolveTicks);
+	if (forgetLeavers)
+	{
+		std::set<uint32_t> listed;
+		peer.host->core().forEachRegisteredId([&listed](uint32_t simId) { listed.insert(simId); });
+		peer.events.forgetLeavers(std::move(listed));
+	}
+	peer.events.prune();
+
+	const uint64_t inboxDropped = peer.eventInbox.dropped();
+	if (inboxDropped > peer.inboxDropsLogged)
+	{
+		logEventLine("[Warning][OgbCapi.Event] %llu step observation(s) dropped by the full inbox, %llu in all",
+			static_cast<unsigned long long>(inboxDropped - peer.inboxDropsLogged), static_cast<unsigned long long>(inboxDropped));
+		peer.inboxDropsLogged = inboxDropped;
+	}
+	if (peer.events.dropped() > peer.queueDropsLogged)
+	{
+		logEventLine("[Warning][OgbCapi.Event] %llu event(s) dropped unpolled by the full queue, %llu in all",
+			static_cast<unsigned long long>(peer.events.dropped() - peer.queueDropsLogged),
+			static_cast<unsigned long long>(peer.events.dropped()));
+		peer.queueDropsLogged = peer.events.dropped();
+	}
+	if (peer.events.confirmedAfterDecision() > peer.lateConfirmationsLogged)
+	{
+		logEventLine("[Warning][OgbCapi.Event] %llu event(s) confirmed after they were resolved never_confirmed, %llu in all",
+			static_cast<unsigned long long>(peer.events.confirmedAfterDecision() - peer.lateConfirmationsLogged),
+			static_cast<unsigned long long>(peer.events.confirmedAfterDecision()));
+		peer.lateConfirmationsLogged = peer.events.confirmedAfterDecision();
+	}
+}
+
+template <typename... ValuesT>
+void logCommandLine(const char* format, ValuesT... values)
+{
+	char line[192];
+	std::snprintf(line, sizeof(line), format, values...);
+	ogsimhoststd::logLine(line);
+}
+
+const char* commandKindName(uint32_t kind)
+{
+	switch (kind)
+	{
+	case OGB_COMMAND_START_MATCH: return "start_match";
+	case OGB_COMMAND_STOP_MATCH:  return "stop_match";
+	case OGB_COMMAND_SPAWN:       return "spawn";
+	case OGB_COMMAND_DESPAWN:     return "despawn";
+	default:                      return "unknown";
+	}
+}
+
+ogb_status spawnCommanded(ogb_peer& peer, uint32_t connection, uint8_t localIndex)
+{
+	ogsession::SessionAuthorityPlayers* const desk = peer.host->runtime().authorityPlayers();
+	if (desk == nullptr)
+		return OGB_BAD_STATE;
+	if (peer.commanded.contains({ connection, localIndex }) || peer.host->seatSimId(connection, localIndex).has_value())
+		return OGB_BAD_STATE;
+	if (!desk->hostCharacterAdded())
+	{
+		logCommandLine("[Warning][OgbCapi.Command] spawn conn=%u index=%u refused: no seat is free", connection,
+			static_cast<unsigned>(localIndex));
+		return OGB_LOCAL_PLAYER_LIMIT;
+	}
+	ogbCapi::Host& host = *peer.host;
+	const ogsimhoststd::StdPoseLookup poseOf = [&host](uint32_t simId) { return host.renderSink().readAnchor(simId); };
+	std::optional<std::pair<uint32_t, SimulatableBrawler>> seat = host.game().seatEntity(connection, localIndex, poseOf);
+	if (!seat.has_value())
+	{
+		desk->hostCharacterRemoved();
+		logCommandLine("[Warning][OgbCapi.Command] spawn conn=%u index=%u refused: the game seats no character", connection,
+			static_cast<unsigned>(localIndex));
+		return OGB_LOCAL_PLAYER_LIMIT;
+	}
+	const uint32_t simId = seat->first;
+	peer.commanded[{ connection, localIndex }] = simId;
+	host.addEntity(ogbCapi::Entity{ simId, connection, false, std::move(seat->second), {}, localIndex });
+	logCommandLine("[OgbCapi.Command] spawned conn=%u index=%u id=%u", connection, static_cast<unsigned>(localIndex), simId);
+	return OGB_OK;
+}
+
+void despawnCommanded(ogb_peer& peer, std::map<std::pair<uint32_t, uint8_t>, uint32_t>::iterator seat, const char* why)
+{
+	const auto [connection, localIndex] = seat->first;
+	const uint32_t simId = seat->second;
+	peer.commanded.erase(seat);
+	// ⛔G-26  docs/OgbCapi-guards.md
+	peer.host->removeEntity(simId);
+	if (ogsession::SessionAuthorityPlayers* const desk = peer.host->runtime().authorityPlayers())
+		desk->hostCharacterRemoved();
+	logCommandLine("[OgbCapi.Command] despawned conn=%u index=%u id=%u why=%s", connection, static_cast<unsigned>(localIndex), simId, why);
+}
+
+void despawnConnection(ogb_peer& peer, uint32_t connection, const char* why)
+{
+	for (auto seat = peer.commanded.begin(); seat != peer.commanded.end();)
+	{
+		const auto next = std::next(seat);
+		if (seat->first.first == connection)
+			despawnCommanded(peer, seat, why);
+		seat = next;
+	}
+}
+
+void serviceCommands(ogb_peer& peer)
+{
+	for (auto left = peer.connectionsLeft.begin(); left != peer.connectionsLeft.end(); left = peer.connectionsLeft.erase(left))
+		despawnConnection(peer, *left, "disconnected");
+	if (!peer.matchRunning)
+		return;
+	for (const uint32_t connection : peer.connected)
+	{
+		if (!peer.matchSpawned.insert(connection).second)
+			continue;
+		if (!peer.commanded.contains({ connection, brawlerLocalPlayers::kPrimaryIndex }))
+			(void)spawnCommanded(peer, connection, brawlerLocalPlayers::kPrimaryIndex);
+	}
+}
+
 ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* manifest, ogb_peer** out_peer)
 {
 	if (out_peer == nullptr)
@@ -1898,9 +2152,13 @@ ogb_status createPeer(const ogb_peer_config* config, const ogb_world_manifest* m
 	}
 	const ognet::Role role = peer->isAuthority() ? ognet::Role::Server : ognet::Role::Client;
 	peer->backend = std::make_unique<ognet::BsdDatagramBackend>(ogsimhoststd::udpBackendOptions(role, *bindAddress));
+	peer->events.onRecord(&logEventRecord);
+	peer->stepTap.bind([peer](const TickOutcome& outcome) { observeStep_Step(*peer, outcome); });
 	ogbCapi::t_capturingChanges = &peer->streamedChanges;
+	ogbCapi::t_capturingTap = &peer->stepTap;
 	peer->host.emplace(*peer->backend, endpointConfigOf(*config, manifest), gameConfigOf(*config, manifest));
 	ogbCapi::t_capturingChanges = nullptr;
+	ogbCapi::t_capturingTap = nullptr;
 	if (!peer->isAuthority())
 		peer->host->startClientsAtAuthority();
 	if (peer->world.has_value())
@@ -1971,6 +2229,8 @@ extern "C" ogb_status ogb_peer_start_session(ogb_peer* peer)
 		peer->worldStartSeconds = steadySeconds();
 		postWorldReport(*peer, peer->world->start(0u), 0u);
 	}
+	peer->deriveConfig = ogbEvents::DeriveConfig{ peer->host->runtime().editStaticData().m_ringoutStaticData.respawnDelayTicks,
+		static_cast<double>(ogbCapi::BrawlerBevyNetConfig::tickFrequencyHz) };
 	// ⛔G-06  docs/OgbCapi-guards.md
 	peer->host->startSession(ShippedNetcodeConfig{}, floorWorldOf(peer->config, peer->world.has_value()), deskConfigOf(peer->config));
 	peer->streamedChanges.drainOnOwnerThread();
@@ -2000,6 +2260,9 @@ extern "C" ogb_status ogb_peer_frame(ogb_peer* peer, double frame_delta_seconds)
 		serviceClientFrame(*peer);
 	if (peer->phase == OGB_PHASE_STARTED)
 	{
+		if (peer->isAuthority())
+			serviceCommands(*peer);
+		serviceEvents(*peer, true);
 		serviceWorld(*peer);
 		visualizeBrawlers(*peer, static_cast<float>(frame_delta_seconds));
 	}
@@ -2839,4 +3102,129 @@ extern "C" ogb_status ogb_peer_hud(ogb_peer* peer, const ogb_hud_settings* setti
 	const ogb_status built = peer->hud.build(matchHudOfPeer(*peer, *settings), *measure);
 	peer->hud.writeView(*out_list);
 	return built;
+}
+
+extern "C" ogb_status ogb_peer_poll_events(ogb_peer* peer, ogb_event* out, uint32_t element_size, uint32_t capacity, uint32_t* out_count)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (out_count == nullptr || (out == nullptr && capacity > 0u))
+		return OGB_INVALID_ARGUMENT;
+	if (element_size != sizeof(ogb_event))
+		return OGB_BAD_SIZE;
+	if (capacity == 0u)
+	{
+		*out_count = static_cast<uint32_t>(peer->events.queued());
+		return OGB_OK;
+	}
+	uint32_t count = 0u;
+	ogbEvents::Record record;
+	while (count < capacity && peer->events.take(&record, 1u) == 1u)
+	{
+		const ogbEvents::Observation& observation = record.observation;
+		ogb_event& entry = out[count];
+		entry = ogb_event{};
+		entry.tick = observation.tick;
+		entry.kind = observation.kind;
+		entry.sim_id = observation.simId;
+		entry.other_id = observation.otherId;
+		entry.confirmed = record.confirmed;
+		entry.flags = record.flags;
+		entry.local[0] = observation.position.x;
+		entry.local[1] = observation.position.y;
+		entry.local[2] = observation.position.z;
+		entry.observed_tick = observation.observedTick;
+		// ⛔G-30  docs/OgbCapi-guards.md
+		const glm::dvec3 world = peer->anchor.toWorld(observation.position);
+		entry.world[0] = world.x;
+		entry.world[1] = world.y;
+		entry.world[2] = world.z;
+		++count;
+	}
+	*out_count = count;
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_command_init(ogb_command* command, uint32_t kind)
+{
+	if (command == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	*command = ogb_command{};
+	command->struct_size = sizeof(ogb_command);
+	command->abi_version = OGB_ABI_VERSION;
+	command->kind = kind;
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_peer_command(ogb_peer* peer, const ogb_command* command)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (command == nullptr)
+		return OGB_INVALID_ARGUMENT;
+	if (const ogb_status prefix = checkPrefix(command->struct_size, command->abi_version, sizeof(ogb_command)); prefix != OGB_OK)
+		return prefix;
+	if (!peer->isAuthority())
+		return OGB_WRONG_ROLE;
+	if (command->kind < OGB_COMMAND_START_MATCH || command->kind > OGB_COMMAND_DESPAWN)
+		return OGB_INVALID_ARGUMENT;
+	// ⛔G-27  docs/OgbCapi-guards.md
+	if (peer->phase != OGB_PHASE_STARTED || peer->config.seat_primary_on_connect != 0u)
+		return OGB_BAD_STATE;
+	const ogsimhoststd::PeerScope scope(peer->context);
+	const uint32_t connection = command->connection;
+	switch (command->kind)
+	{
+	case OGB_COMMAND_START_MATCH:
+		logCommandLine("[OgbCapi.Command] %s connected=%u", commandKindName(command->kind), static_cast<unsigned>(peer->connected.size()));
+		peer->matchRunning = true;
+		peer->matchSpawned.clear();
+		serviceCommands(*peer);
+		return OGB_OK;
+	case OGB_COMMAND_STOP_MATCH:
+		logCommandLine("[OgbCapi.Command] %s spawned=%u", commandKindName(command->kind), static_cast<unsigned>(peer->commanded.size()));
+		peer->matchRunning = false;
+		while (!peer->commanded.empty())
+			despawnCommanded(*peer, peer->commanded.begin(), "stop_match");
+		return OGB_OK;
+	default:
+		break;
+	}
+	// ⛔G-28  docs/OgbCapi-guards.md
+	if (command->local_index != brawlerLocalPlayers::kPrimaryIndex)
+		return OGB_INVALID_ARGUMENT;
+	if (!peer->connected.contains(connection))
+		return OGB_NOT_CONNECTED;
+	if (command->kind == OGB_COMMAND_SPAWN)
+	{
+		logCommandLine("[OgbCapi.Command] %s conn=%u index=%u", commandKindName(command->kind), connection,
+			static_cast<unsigned>(command->local_index));
+		return spawnCommanded(*peer, connection, command->local_index);
+	}
+	const auto seat = peer->commanded.find({ connection, command->local_index });
+	if (seat == peer->commanded.end())
+		return OGB_BAD_STATE;
+	logCommandLine("[OgbCapi.Command] %s conn=%u index=%u", commandKindName(command->kind), connection,
+		static_cast<unsigned>(command->local_index));
+	despawnCommanded(*peer, seat, "despawn");
+	return OGB_OK;
+}
+
+extern "C" ogb_status ogb_peer_connections(ogb_peer* peer, uint32_t* out, uint32_t capacity, uint32_t* out_count)
+{
+	if (const ogb_status entered = enter(peer); entered != OGB_OK)
+		return entered;
+	if (out_count == nullptr || (out == nullptr && capacity > 0u))
+		return OGB_INVALID_ARGUMENT;
+	if (!peer->isAuthority())
+		return OGB_WRONG_ROLE;
+	uint32_t count = 0u;
+	for (const uint32_t connection : peer->connected)
+	{
+		if (count < capacity)
+			out[count] = connection;
+		++count;
+	}
+	*out_count = count;
+	return OGB_OK;
 }

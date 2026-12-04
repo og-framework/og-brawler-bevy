@@ -5,7 +5,7 @@
 <!-- lint-external-ref: bevy_gilrs -- a Cargo feature of Bevy 0.19.1 (gilrs gamepad support), not a name of this tree -->
 <!-- lint-external-ref: vec_map -- a crates.io package gilrs depends on, listed in Cargo.lock, not a name of this tree -->
 
-For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13; the HUD, task 37b, §14): the stand-in host. One process is one peer (design D4): an
+For `apps/standin` (og-brawler-bevy task 6; streamed terrain, task 11, §5; the floor and preload flags, task 12a, §6–7; the windowed client, task 16, §9; the render switches, task 78b, §13; the HUD, task 37b, §14; the kill plane and host-run matches, task 29, §15): the stand-in host. One process is one peer (design D4): an
 authority (`--server`) or a client (`--client`), each a Bevy app of `bevy_og_brawler`'s plugin (`BevyOgBrawler-rationale.md`)
 and either `MinimalPlugins` (headless) or, for a client without `--headless`, Bevy's `DefaultPlugins` and a window (§9). The scenario harness (`Scenario-rationale.md`) runs four of them, or three in the
 `coop` scenario (task 55).
@@ -380,3 +380,15 @@ A windowed client adds `bevy_egui`'s `EguiPlugin` and `bevy_og_brawler`'s `Brawl
 the game. The co-op hint is on only with `--devices`, because only a client that reads devices can add a local player;
 the windowed app logs `[Standin.Hud] coop_hint=0|1` at startup. A headless client draws no HUD. Task 37b's windowed
 screenshots of one player, two local players and the cap notice are in its impl notes.
+
+## 15. The kill plane and host-run matches (task 29)
+
+- **`--kill-plane <height>`** sets the config's kill plane (`PeerConfig::kill_plane`), in metres in the sim frame: a
+  brawler below it dies and respawns at a spawn point. A client predicts deaths with its own value, so a session's
+  peers take the same one; the scenarios pass it to every role. The `duel`
+  scenario passes it to every role when given (`Scenario-rationale.md` §10).
+- **`--host-spawns`** (server only) turns off `seat_primary_on_connect`: the server seats nobody as clients connect, and
+  its script seats them with `match start` and removes them with `match stop`, which write `PeerCommand(StartMatch)`
+  and `PeerCommand(StopMatch)` (`BevyOgBrawler-rationale.md` §15). A script with `match` steps without
+  `--host-spawns` is a usage error, as is `--host-spawns` on a client.
+- Every peer logs the events the plugin polls as `[OgBevy.Event]`; the stand-in adds nothing to them.

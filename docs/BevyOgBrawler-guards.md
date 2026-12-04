@@ -96,3 +96,14 @@ site. Ids are never reused.
   `a_player_that_leaves_live_has_its_scripted_input_cleared_and_the_others_keep_theirs` checks `clear_departed`.
 - **What breaks if it moves:** a host that writes an index's input every frame writes it again after the clear; the
   clear removes only what nobody posts again.
+
+## G-07 — a started peer's events are polled once more after it stops
+
+- **Site:** `crates/bevy_og_brawler/src/lib.rs`, `stop_on_exit`, the `take_events` call after `stop`.
+- **Prohibition:** do not drop this poll, and do not move it before `peer.stop()`.
+- **Consequence:** `ogb_peer_stop` applies the step thread's last observations to the event queue (`OgbEvents-rationale.md`
+  §2). They are queued after the last `ogb_peer_frame`, so without this poll the events of a session's last frame are
+  never logged as `[OgBevy.Event]` nor written as `BrawlerEvent`; before `stop` they are not queued yet.
+- **Seen failing:** not run as a mutant; no scenario has a transition in its last frame.
+- **What breaks if it moves:** the poll is skipped for a peer that never started: only a started peer's frame and stop
+  queue events.

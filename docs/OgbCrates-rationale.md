@@ -411,3 +411,20 @@ og-brawler's `world` module wraps the world functions of the C ABI (`OgbWorld-ra
 - **`hud_string`** returns og-brawler's notice and hint texts.
 - **Tests:** `hud.rs`'s unit tests (kind mapping; the Rust hash equals the library's on the one-player state; a panicking
   measure refuses after one call; the defaults).
+
+## 14. Gameplay events and match commands (task 29)
+
+`src/events.rs` binds `ogb_peer_poll_events` and `ogb_peer_command` (`OgbEvents-rationale.md` §1, `OgbCapi-rationale.md`
+§16):
+- **`Event`** is one record: `tick`, `kind` (`EventKind`: `RingoutDeath`, `Respawn`, `Hit`, or `Other(u32)` for a value
+  this crate does not name), `sim_id`, `other_id`, `state` (`EventState`: `Predicted`, `Confirmed`, `NeverConfirmed` or
+  `Other(u32)`), `was_predicted`, `observed_tick`, `local` and `world`. `Event::confirmed()` is what a host acts on.
+  `EventKind::name` and `EventState::name` are the names the C ABI's `[OgbCapi.Event]` lines print.
+- **`Peer::poll_events_into(&mut self, &mut Vec<Event>)`** appends every queued record, polling 64 at a time until the
+  queue is empty; `Peer::poll_events` returns them in a new `Vec`.
+- **`Command`** is `StartMatch`, `StopMatch`, `Spawn { connection }` or `Despawn { connection }`; `Peer::command` sends
+  one, always for local index 0, and returns the C ABI's refusal as an `Error`. `Peer::connections` lists the
+  authority's connections, the ids `Spawn` and `Despawn` take.
+- **`PeerConfig::seat_primary_on_connect(bool)`** sets the config field of that name; commands need it off.
+- **Tests:** `events.rs`'s unit tests (every field of a raw record; every kind and state, and an unknown value kept; a
+  command fills the versioned struct).

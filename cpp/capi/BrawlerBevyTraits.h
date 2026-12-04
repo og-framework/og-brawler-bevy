@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "OgbEvents.h"
 #include "OGBrawler/BrawlerComposition.h"
 #include "OGBrawler/BrawlerStdGame.h"
 #include "OGBrawler/BrawlerStdTraits.h"
@@ -108,6 +109,7 @@ private:
 };
 
 inline thread_local StreamedChanges* t_capturingChanges = nullptr;
+inline thread_local ogbEvents::StepTap* t_capturingTap = nullptr;
 
 template <typename SimulatableT>
 class StreamingWorldHost : public JoltTickWorldHost<SimulatableT, std::mutex, ogsimhoststd::Engine>
@@ -119,6 +121,7 @@ public:
 	explicit StreamingWorldHost(ogsimhoststd::Engine& engine)
 		: Base(engine)
 		, m_changes(t_capturingChanges)
+		, m_tap(t_capturingTap)
 	{
 		if (m_changes == nullptr)
 			return;
@@ -160,6 +163,13 @@ public:
 			m_changes->noteApplied(queuedBefore);
 	}
 
+	void afterRunTick_Step(uint64_t physicsStep, const TickOutcome& outcome)
+	{
+		Base::afterRunTick_Step(physicsStep, outcome);
+		if (m_tap != nullptr)
+			m_tap->afterTick_Step(outcome);
+	}
+
 	void drainOnOwnerThread()
 	{
 		if (m_changes == nullptr || !m_built.load(std::memory_order_acquire) || !this->threadContext().isOwnerThreadForRole())
@@ -177,6 +187,7 @@ public:
 
 private:
 	StreamedChanges*      m_changes = nullptr;
+	ogbEvents::StepTap*   m_tap = nullptr;
 	std::atomic<bool>     m_built{ false };
 	std::atomic<uint64_t> m_queued{ 0u };
 	std::atomic<uint64_t> m_applied{ 0u };

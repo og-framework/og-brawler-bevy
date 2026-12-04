@@ -2,9 +2,10 @@
 # The C ABI's guards
 
 Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWorldStream.h` and
-`cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so have `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`) and `cpp/capi/OgbHud.h` (`OgbHud-guards.md`). Each has a tag at its site. Ids are never reused.
+`cpp/capi/BrawlerBevyTraits.h`; the camera header, `cpp/capi/OgbCamera.h`, has its own (`OgbCamera-guards.md`), `cpp/capi/OgbControls.h` has its own (`OgbControls-guards.md`), and so have `cpp/capi/OgbPresent.h` (`OgbPresent-guards.md`), `cpp/capi/OgbHud.h` (`OgbHud-guards.md`) and `cpp/capi/OgbEvents.h` (`OgbEvents-guards.md`). Each has a tag at its site. Ids are never reused.
 
 <!-- lint-external-ref: lc_coop_full_1 -- a run's tag: gate 58's kept run, in the initiative's gate folder outside this tree -->
+<!-- lint-external-ref: host_match -- the scenario name run.py takes, and the module tools/scenario/host_match.py; the lint does not index .py files -->
 
 ## G-01 — one `SimulatableOwnerTraits<SimulatableBrawler>` per program
 
@@ -329,6 +330,87 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
   player that has none, and the authority, which has no local player, would show one.
 - **What breaks if it moves:** `presentsOwnBrawler` reads the render sink's poses, which `ogb_peer_frame` writes; the
   HUD must be built after the frame, as `ogb_peer_present` is.
+
+## G-26 — a commanded brawler's removal returns its seat to the desk
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `despawnCommanded`, the `removeEntity` call.
+- **Prohibition:** do not remove a commanded brawler without the desk's `hostCharacterRemoved`, and do not call it for a
+  brawler the command did not count with `hostCharacterAdded`.
+- **Consequence:** `spawnCommanded` counts each brawler it seats with `hostCharacterAdded`, which refuses once the desk's
+  seats are full. Removed without the matching call, every stop leaks the stopped match's seats, and after enough
+  rounds `OGB_COMMAND_START_MATCH` seats nobody (`[Warning][OgbCapi.Command] ... refused: no seat is free`). Called for
+  a brawler the desk seated itself, the count drops below the brawlers that exist and a later join is seated past the
+  cap.
+- **Seen failing:** poison G26 (task 29 rework 1): no `hostCharacterRemoved` in `despawnCommanded`.
+  `OgbEvents.AStalledClientsPredictionTheServerNeverHadIsFlaggedByTheStreamAndADespawnFreesTheSeat` fails: on its
+  one-seat server the spawn after a successful despawn is refused (`OGB_LOCAL_PLAYER_LIMIT`, `refused: no seat is
+  free`). `OgbCapi.AHostStartsStopsAndRestartsAMatchAndAClientConfirmsItsPredictedDeaths` and the `host_match` run seat
+  the same connections again after a stop, under the default cap.
+- **What breaks if it moves:** the commanded seats are not in the host's own seat list, so the host's disconnect path
+  does not remove them; `serviceCommands` does, with this function (`why=disconnected`).
+
+## G-27 — a command needs a started authority whose desk does not seat primaries
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_command`, the phase and `seat_primary_on_connect` test.
+- **Prohibition:** do not accept a command before `OGB_PHASE_STARTED`, or while `seat_primary_on_connect` is non-zero.
+- **Consequence:** with the desk seating each connection's primary as it connects, that primary is the desk's: a stop
+  leaves it, and a spawn for it returns `OGB_BAD_STATE`, so the match a host commands is not the match it sees. Before
+  the session starts there is no runtime to seat into.
+- **Seen failing:** `OgbCapi.ACommandIsRefusedOffTheAuthorityBeforeItsStartAndWhileTheDeskSeatsPrimaries`.
+- **What breaks if it moves:** `ogb_peer_frame` runs `serviceCommands` only on a started authority; a command accepted
+  earlier would set `matchRunning` for a session that may never start.
+
+## G-28 — a command seats a connection's primary only
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_command`, the `local_index` test.
+- **Prohibition:** do not accept a `SPAWN` or `DESPAWN` for a `local_index` other than 0.
+- **Consequence:** a client's other local players join by their own request (`ogb_peer_local_player_request`), which the
+  desk seats and the client tracks in its local-player set. A secondary seated by command is one the client never asked
+  for: it has no local player at that index to drive it, and the desk's count of the client's players no longer matches
+  the client's.
+- **Seen failing:** the same test as G-27 returns `OGB_INVALID_ARGUMENT` for index 1.
+- **What breaks if it moves:** `ogb_command::local_index` is in the ABI for a later version; a version that lifts this
+  rule needs the client to adopt a commanded secondary.
+
+## G-29 — a client's own id follows the authority's re-seat of its primary
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `serviceClientFrame`, the `ownSimIdOf` test after the opened branch.
+- **Prohibition:** do not keep the id `ogb_peer_start_session` read once the roster lists another id at the primary index.
+- **Consequence:** `ogb_peer_info`'s `own_sim_id`, the primary's input routing, the presented own brawler and the
+  controls HUD read `ownSimId`. When a host stops a match and starts another, its brawlers are seated under new ids;
+  kept at the first id, a client follows and drives a brawler the authority removed.
+- **Seen failing:** poison P8 (task 29): the test made false.
+  `OgbCapi.AHostStartsStopsAndRestartsAMatchAndAClientConfirmsItsPredictedDeaths` fails on the move and its
+  `[OgbCapi.Own]` line. Before this line existed, a `host_match` run's client kept `own_sim_id=1` while its index 0
+  went Live as id 3.
+- **What breaks if it moves:** the roster is read by `forEachListedEntry`; a frame where the roster lists no primary
+  keeps the last id, as before.
+
+## G-30 — an event's `world` is its `local` plus the anchor, added in double
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `ogb_peer_poll_events`, the event's `world`.
+- **Prohibition:** do not build `ogb_event::world` from the f32 `local` alone, nor add the anchor in f32. It is og-sim's
+  `WorldAnchor::toWorld(local)`, as for a pose (G-13).
+- **Consequence:** without the anchor, a host places a death marker A metres from where its brawler fell; added in f32,
+  the sum loses the sim value's low bits, and `world − A` is no longer `local`.
+- **Seen failing:** `OgbEvents.EveryAuthorityRingoutDeathIsOneConfirmedEventWithItsTickAndId` checks `world == local` at
+  anchor 0; no anchored event test.
+- **What breaks if it moves:** `local` is the position at the observed tick, read on the step thread; the anchor is the
+  peer's, constant for its life.
+
+## G-31 — a client's own storage is its prediction, never the authority's word
+
+- **Site:** `cpp/capi/OgbCapi.cpp`, `observeStep_Step`, the choice of the list the peer's storage is derived into.
+- **Prohibition:** do not derive a client's storage into the authority list. On a client, only the synced correction
+  states (`readAuthorityStream_Step`) are the authority's.
+- **Consequence:** a client's storage holds its prediction, resimulated as corrections land. Read as the authority, a
+  client reports every event it predicts `CONFIRMED`, including those the server never logs, and never sets
+  `OGB_EVENT_WAS_PREDICTED`.
+- **Seen failing:** poison P2 (task 29): the client's storage into the authority list.
+  `OgbCapi.AHostStartsStopsAndRestartsAMatchAndAClientConfirmsItsPredictedDeaths` fails: the client confirms a death the
+  server never had, and none of its confirmed deaths was predicted first.
+- **What breaks if it moves:** on the authority the storage is the authority's state after each tick, and it is the only
+  source; the correction channels exist only on a client.
 
 ## §R — Retired ids
 

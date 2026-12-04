@@ -40,9 +40,9 @@ use bevy::input::InputSystems;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use og_brawler::{
-    Brawler as BrawlerEntry, Controls, Counters, DisconnectReason, Error, LinkState, LocalPlayer,
-    LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, PeerInfo, Phase, Pose, PoseFrame, Role,
-    ScriptedInput,
+    Brawler as BrawlerEntry, Command, Controls, Counters, DisconnectReason, Error, Event,
+    LinkState, LocalPlayer, LocalPlayerOp, LocalPlayerState, Peer, PeerConfig, PeerInfo, Phase,
+    Pose, PoseFrame, Role, ScriptedInput,
 };
 
 /// The `log` target of this plugin's own lines.
@@ -69,8 +69,9 @@ impl OgBrawlerPlugin {
 pub enum OgBrawlerSystems {
     /// Writes `LocalControls` from the devices, after Bevy's `InputSystems` and before `Frame`.
     Controls,
-    /// Sends the local-player requests, posts the local inputs, runs the peer's frame, starts its session once it can,
-    /// refreshes `LocalPlayers`, clears a departed player's scripted input and reads `LocalPlayerNotice`.
+    /// Runs the `PeerCommand`s, sends the local-player requests, posts the local inputs, runs the peer's frame, starts its
+    /// session once it can, refreshes `LocalPlayers`, clears a departed player's scripted input, writes the frame's
+    /// `BrawlerEvent`s and reads `LocalPlayerNotice`.
     Frame,
     /// Writes the director's camera pose into `LentCameraPose`, after `Frame` and before `Lend`.
     Camera,
@@ -212,6 +213,14 @@ impl LocalPlayerNotice {
         new
     }
 }
+
+/// One gameplay event the peer polled this frame, oldest first; a host acts on the confirmed ones.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct BrawlerEvent(pub Event);
+
+/// A match command for the authority's peer, run before its next frame; a client's peer refuses it.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCommand(pub Command);
 
 /// Asks the server for one more local player on this client: the lowest index not yet wanted.
 #[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -389,6 +398,8 @@ impl Plugin for OgBrawlerPlugin {
             .init_resource::<LocalPlayerNotice>()
             .add_message::<RequestLocalPlayerJoin>()
             .add_message::<RequestLocalPlayerLeave>()
+            .add_message::<BrawlerEvent>()
+            .add_message::<PeerCommand>()
             .configure_sets(PreUpdate, OgBrawlerSystems::Frame)
             .configure_sets(
                 PreUpdate,
@@ -406,7 +417,13 @@ impl Plugin for OgBrawlerPlugin {
             .configure_sets(Last, OgBrawlerSystems::Stop)
             .add_systems(
                 PreUpdate,
-                (stream_terrain, drive_peer, read_local_player_notice)
+                (
+                    stream_terrain,
+                    run_commands,
+                    drive_peer,
+                    poll_events,
+                    read_local_player_notice,
+                )
                     .chain()
                     .in_set(OgBrawlerSystems::Frame),
             )
@@ -476,6 +493,63 @@ fn drive_peer(
     drive(&mut peer.peer, &frame, &mut status, &mut local_players);
     // ⛔G-06  docs/BevyOgBrawler-guards.md
     clear_departed(&live_before, &local_players, &mut posts.inputs);
+}
+
+fn run_commands(peer: Option<NonSendMut<BrawlerPeer>>, mut commands: MessageReader<PeerCommand>) {
+    let Some(mut peer) = peer else {
+        commands.clear();
+        return;
+    };
+    for &PeerCommand(command) in commands.read() {
+        match peer.peer.command(command) {
+            Ok(()) => log::info!(target: LOG_TARGET, "[OgBevy.Command] {command:?} ok"),
+            Err(error) => {
+                log::warn!(target: LOG_TARGET, "[OgBevy.Command] {command:?} refused: {error}")
+            }
+        }
+    }
+}
+
+fn poll_events(
+    peer: Option<NonSendMut<BrawlerPeer>>,
+    mut status: ResMut<PeerStatus>,
+    mut events: MessageWriter<BrawlerEvent>,
+) {
+    let Some(mut peer) = peer else {
+        return;
+    };
+    if status.phase != Phase::Started {
+        return;
+    }
+    if let Err(error) = take_events(&mut peer.peer, &mut events) {
+        status.fail(error, "poll_events");
+    }
+}
+
+fn take_events(
+    peer: &mut Peer,
+    events: &mut MessageWriter<BrawlerEvent>,
+) -> og_brawler::Result<()> {
+    let mut polled = Vec::new();
+    peer.poll_events_into(&mut polled)?;
+    for event in polled {
+        log::info!(
+            target: LOG_TARGET,
+            "[OgBevy.Event] tick={} kind={} id={} other={} state={} was_predicted={} observed={} world=({:.4},{:.4},{:.4})",
+            event.tick,
+            event.kind.name(),
+            event.sim_id,
+            event.other_id,
+            event.state.name(),
+            u8::from(event.was_predicted),
+            event.observed_tick,
+            event.world[0],
+            event.world[1],
+            event.world[2]
+        );
+        events.write(BrawlerEvent(event));
+    }
+    Ok(())
 }
 
 fn clear_departed(live_before: &[u8], now: &LocalPlayers, inputs: &mut LocalScriptedInputs) {
@@ -831,6 +905,7 @@ fn stop_on_exit(
     mut exits: MessageReader<AppExit>,
     peer: Option<NonSendMut<BrawlerPeer>>,
     mut status: ResMut<PeerStatus>,
+    mut events: MessageWriter<BrawlerEvent>,
 ) {
     if exits.read().count() == 0 {
         return;
@@ -845,9 +920,14 @@ fn stop_on_exit(
     if let Ok(counters) = peer.counters() {
         status.counters = counters;
     }
+    let started = status.phase == Phase::Started;
     let stopped = peer.stop();
     if let Ok(info) = peer.info() {
         status.note(info);
+    }
+    // ⛔G-07  docs/BevyOgBrawler-guards.md
+    if started && let Err(error) = take_events(peer, &mut events) {
+        log::warn!(target: LOG_TARGET, "[OgBevy.Event] the events drained at stop were not read: {error}");
     }
     let counters = status.counters;
     log::info!(

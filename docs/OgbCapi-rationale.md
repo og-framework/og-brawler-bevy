@@ -8,6 +8,7 @@ files in `cpp/capi/tests/`. The prohibitions are in `OgbCapi-guards.md`.
 <!-- lint-external-ref: spawn_07 -- a placement name made at run time by the "spawn_%02u" snprintf in cpp/capi/OgbCapi.cpp, so no code spells it -->
 <!-- lint-external-ref: ogb_capi_tests -- a CMake target, the add_executable in cpp/CMakeLists.txt; the lint does not index CMake files -->
 <!-- lint-external-ref: updateGameThreadCache -- a method of og-brawler-unreal's Source/OGBrawlerUnreal/OGBrawlerInputCollectionComponent.cpp, outside this tree -->
+<!-- lint-external-ref: host_match -- the scenario name run.py takes, and the module tools/scenario/host_match.py; the lint does not index .py files -->
 
 ## 1. What version 0 is
 
@@ -474,3 +475,40 @@ allocation rule and the tests are in `OgbPresent-rationale.md`; the guards are `
 `ogb_peer_hud` builds og-brawler's HUD draw list from the peer's own state, and `ogb_hud_build` builds it from a state
 the caller scripts; both return it as flat views. The ABI, the live gather, the golden and the tests are in
 `OgbHud-rationale.md`; its guards are `OgbHud-guards.md`, and the gather's are G-24 and G-25.
+
+## 16. Gameplay events and match commands (task 29)
+
+**Events.** `ogb_peer_poll_events` returns the gameplay events the peer read from its brawlers' states: ring-out deaths,
+respawns and hits, each predicted, confirmed or never confirmed. The ABI, where they are read, the ledger and its rules
+are in `OgbEvents-rationale.md`; its guards are `OgbEvents-guards.md`, and the C ABI's are G-30 (the world position) and
+G-31 (a client's storage is its prediction).
+
+**Commands.** `ogb_command` (24 bytes: `struct_size`, `abi_version`, `kind`, `connection`, `local_index`, reserved; filled
+by `ogb_command_init`) and `ogb_peer_command` let an authority host run matches itself:
+
+- `OGB_COMMAND_START_MATCH` seats the primary brawler of every connection now, and of each that connects while the match
+  runs, once per connection per match. It logs `[OgbCapi.Command] start_match connected=<n>`, and each seat
+  `spawned conn= index= id=`.
+- `OGB_COMMAND_STOP_MATCH` removes every brawler a command seated (`despawned ... why=stop_match`) and ends the match.
+- `OGB_COMMAND_SPAWN` and `OGB_COMMAND_DESPAWN` seat or remove one connection's primary.
+  `ogb_peer_connections` lists the connection ids, authority only.
+
+A seat is counted with the session desk (`hostCharacterAdded`), which refuses past the desk's cap
+(`OGB_LOCAL_PLAYER_LIMIT`), and the brawler comes from the game's own `seatEntity`, at the slot the game picks, as a
+connection's primary seated on connect would. The C ABI keeps its commanded seats itself: on a disconnect it removes
+them (`why=disconnected`) and returns each to the desk (G-26).
+
+Refusals, in this order: `OGB_INVALID_ARGUMENT` for a null peer, `OGB_WRONG_THREAD` off the frame thread,
+`OGB_INVALID_ARGUMENT` for a null command, the prefix check's status as for every versioned struct, `OGB_WRONG_ROLE`
+off the authority, `OGB_INVALID_ARGUMENT` for an
+unknown kind, `OGB_BAD_STATE` before `OGB_PHASE_STARTED` or while `seat_primary_on_connect` is on (G-27),
+`OGB_INVALID_ARGUMENT` for a `local_index` other than 0 (G-28), `OGB_NOT_CONNECTED` for an unknown connection, and
+`OGB_BAD_STATE` to spawn a seat that is held or to despawn one no command seated.
+
+**A client's own id.** A client whose primary is removed and seated again is given a new id. The frame follows the
+roster's primary to it and logs `[OgbCapi.Own] own_sim_id <old> -> <new>` (G-29).
+
+**Tests:** `OgbEventsSessionTest.cpp`: the match round trip with a client (refusals, start, stop, a restart, the client's
+re-seat and own id, the client's confirmed deaths), a successful despawn and a spawn into the freed seat of a one-seat
+server (`why=despawn`), and the refusals off the authority, before start and while the desk seats primaries; the
+scenario `host_match` (`Scenario-rationale.md` §10).

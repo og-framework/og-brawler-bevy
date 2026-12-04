@@ -13,6 +13,7 @@ use static_assertions::assert_not_impl_any;
 use crate::config::PeerConfig;
 use crate::draw_list::DrawList;
 use crate::error::{Error, Result, check};
+use crate::events::{Command, Event};
 use crate::hud::{HudList, HudMeasure, HudSettings, empty_raw_list, finish_build, with_measure};
 use crate::log_sink::{drain_log, try_drain};
 use crate::present::{CameraSettings, CameraView, PoseFrame};
@@ -237,6 +238,49 @@ impl Peer {
         Ok(anchor)
     }
 
+    /// Appends to `out` every event queued since the last poll, oldest first, and empties the queue.
+    pub fn poll_events_into(&mut self, out: &mut Vec<Event>) -> Result<()> {
+        let mut raw = [sys::ogb_event::default(); EVENT_POLL_CAPACITY as usize];
+        loop {
+            let mut count = 0u32;
+            check(unsafe {
+                sys::ogb_peer_poll_events(
+                    self.raw.as_ptr(),
+                    raw.as_mut_ptr(),
+                    element_size::<sys::ogb_event>(),
+                    EVENT_POLL_CAPACITY,
+                    &mut count,
+                )
+            })?;
+            let read = count.min(EVENT_POLL_CAPACITY) as usize;
+            out.extend(raw[..read].iter().map(Event::from_raw));
+            if count < EVENT_POLL_CAPACITY {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Every event queued since the last poll, oldest first.
+    pub fn poll_events(&mut self) -> Result<Vec<Event>> {
+        let mut out = Vec::new();
+        self.poll_events_into(&mut out)?;
+        Ok(out)
+    }
+
+    /// Runs a match command; the authority alone takes them, once started, with `seat_primary_on_connect` off.
+    pub fn command(&mut self, command: Command) -> Result<()> {
+        let raw = command.to_raw();
+        check(unsafe { sys::ogb_peer_command(self.raw.as_ptr(), &raw) })
+    }
+
+    /// The authority's connected connections, for `Command::Spawn` and `Command::Despawn`; a client refuses.
+    pub fn connections(&self) -> Result<Vec<u32>> {
+        let peer = self.raw.as_ptr();
+        read_list(sys::OGB_MAX_BRAWLERS, |list, capacity, count| unsafe {
+            sys::ogb_peer_connections(peer, list, capacity, count)
+        })
+    }
+
     /// Posts the synced input of local player `local_index` for the next steps; the authority refuses.
     pub fn set_scripted_input(&mut self, local_index: u8, input: &ScriptedInput) -> Result<()> {
         let raw = input.to_raw();
@@ -382,6 +426,7 @@ impl Peer {
 
 const LOCAL_PLAYER_SLOTS: usize = 8;
 const WORLD_LIST_CAPACITY: u32 = 64;
+const EVENT_POLL_CAPACITY: u32 = 64;
 
 fn read_notice(
     mut call: impl FnMut(*mut c_char, u32, *mut u32) -> sys::ogb_status,

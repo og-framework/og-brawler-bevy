@@ -95,6 +95,8 @@ pub enum Command {
     Guard { local_index: u8, x: f32, z: f32 },
     JoinLocal,
     LeaveLocal,
+    MatchStart,
+    MatchStop,
     Quit,
     Key { key: KeyName, down: bool },
     MouseButton { right: bool, down: bool },
@@ -199,6 +201,8 @@ impl Script {
                 ["join_local"] if !local => Command::JoinLocal,
                 ["leave_local"] if !local => Command::LeaveLocal,
                 ["quit"] if !local => Command::Quit,
+                ["match", "start"] if !local => Command::MatchStart,
+                ["match", "stop"] if !local => Command::MatchStop,
                 ["key", name, down] if !local => Command::Key {
                     key: KeyName::parse(name).ok_or_else(|| {
                         bad("the key is not W, A, S, D, LeftShift, Tab, End or a digit")
@@ -255,7 +259,8 @@ impl Script {
                     return Err(bad(
                         "expected '<tick> [local <i>] move <x> <z>', '<tick> [local <i>] idle', \
                          '<tick> [local <i>] attack left|right <x> <z>', '<tick> [local <i>] guard <x> <z>', \
-                         '<tick> join_local', '<tick> leave_local', '<tick> quit', '<tick> key <K> down|up', \
+                         '<tick> join_local', '<tick> leave_local', '<tick> match start|stop', '<tick> quit', \
+                         '<tick> key <K> down|up', \
                          '<tick> mouse left|right down|up', '<tick> cursor <x> <y>', '<tick> look <dx> <dy>' \
                          or '<tick> pad <k> ...'",
                     ));
@@ -277,6 +282,13 @@ impl Script {
 
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    /// Whether a step is a match command, which the server alone runs, with `--host-spawns`.
+    pub fn has_match_steps(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step.command, Command::MatchStart | Command::MatchStop))
     }
 
     /// Whether a step writes a synthetic device event.
@@ -333,6 +345,8 @@ pub fn input_of(command: Command) -> Option<(u8, ScriptedInput)> {
         )),
         Command::JoinLocal
         | Command::LeaveLocal
+        | Command::MatchStart
+        | Command::MatchStop
         | Command::Quit
         | Command::Key { .. }
         | Command::MouseButton { .. }

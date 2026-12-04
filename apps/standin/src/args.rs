@@ -8,10 +8,13 @@ use std::time::Duration;
 
 pub const USAGE: &str = "usage:
   standin --server --port <P> [--bind <A>] [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>]
-          [--max-players <1..8>] [--max-local-players <1..4>] [FLOOR | TERRAIN]
+          [--max-players <1..8>] [--max-local-players <1..4>] [--kill-plane <H>] [--host-spawns] [FLOOR | TERRAIN]
+           (--host-spawns seats no brawler as a client connects: the script's match start and match stop do)
   standin --client --connect <A:P> [--headless | --screenshot-at <TICK>... RENDER] [--devices] [--bind <A>]
           [--tag <T>] [--role <R>] [--script <F>] [--epoch-file <F>] [--seed <HEX64>] [--ready-timeout <S>]
-          [--max-players <1..8>] [FLOOR | TERRAIN]
+          [--max-players <1..8>] [--kill-plane <H>] [FLOOR | TERRAIN]
+           (--kill-plane is the ring-out plane's height in world metres, the same on server and clients; default
+           og-brawler's: the terrain's lowest height less a margin, or the authored plane on the floor)
            (without --headless the client opens a 1280x720 window, VSync, at most 60 fps; F12 saves a screenshot,
            and each --screenshot-at saves one at that script tick, both under runs/<T>/screenshots; --devices drives
            the local players by the keyboard, the mouse and the gamepads, and lets the script's key, mouse, cursor
@@ -98,6 +101,8 @@ pub struct Args {
     pub ready_timeout: Duration,
     pub max_players: Option<u32>,
     pub max_local_players: Option<u32>,
+    pub kill_plane: Option<f32>,
+    pub host_spawns: bool,
     pub terrain_seed: Option<u64>,
     pub spawn_centre: [f64; 2],
     pub spawn_clearance: f32,
@@ -140,6 +145,8 @@ impl Args {
             ready_timeout: Duration::from_secs(20),
             max_players: None,
             max_local_players: None,
+            kill_plane: None,
+            host_spawns: false,
             terrain_seed: None,
             spawn_centre: [0.0, 0.0],
             spawn_clearance: DEFAULT_SPAWN_CLEARANCE,
@@ -250,6 +257,16 @@ impl Args {
                         MAX_LOCAL_PLAYERS,
                     )?)
                 }
+                "--kill-plane" => {
+                    let text = value()?;
+                    args.kill_plane = Some(
+                        text.parse::<f32>()
+                            .ok()
+                            .filter(|height: &f32| height.is_finite())
+                            .ok_or_else(|| format!("--kill-plane {text}: not a finite number"))?,
+                    );
+                }
+                "--host-spawns" => args.host_spawns = true,
                 "--terrain-seed" => {
                     let text = value()?;
                     args.terrain_seed = Some(text.parse::<u64>().map_err(|_| {
@@ -361,6 +378,12 @@ impl Args {
                 }
             }
             (false, true) => {
+                if args.host_spawns {
+                    return Err(
+                        "--host-spawns is a server argument: the server seats the brawlers"
+                            .to_owned(),
+                    );
+                }
                 if port.is_some() {
                     return Err(
                         "--port is a server argument; a client binds an ephemeral port".to_owned(),

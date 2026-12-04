@@ -548,6 +548,30 @@ pub struct ogb_hud_settings {
     pub controls_scale: f32,
     pub controls_background_alpha: f32,
 }
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_event {
+    pub tick: u32,
+    pub kind: u32,
+    pub sim_id: u32,
+    pub other_id: u32,
+    pub confirmed: u32,
+    pub flags: u32,
+    pub local: [f32; 3usize],
+    pub observed_tick: u32,
+    pub world: [f64; 3usize],
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ogb_command {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub kind: u32,
+    pub connection: u32,
+    pub local_index: u8,
+    pub reserved0: [u8; 3usize],
+    pub reserved1: u32,
+}
 pub const OGB_ABI_VERSION: u32 = 0;
 pub const OGB_MAX_SPAWN_POINTS: u32 = 8;
 pub const OGB_MAX_LOCAL_PLAYERS: u32 = 4;
@@ -663,6 +687,17 @@ pub const OGB_HUD_LEGACY_STICK_SWAP: u32 = 64;
 pub const OGB_HUD_STRING_LOCAL_PLAYER_LIMIT: u32 = 1;
 pub const OGB_HUD_STRING_SESSION_FULL: u32 = 2;
 pub const OGB_HUD_STRING_LOCAL_COOP_HINT: u32 = 3;
+pub const OGB_EVENT_RINGOUT_DEATH: u32 = 1;
+pub const OGB_EVENT_RESPAWN: u32 = 2;
+pub const OGB_EVENT_HIT: u32 = 3;
+pub const OGB_EVENT_PREDICTED: u32 = 0;
+pub const OGB_EVENT_CONFIRMED: u32 = 1;
+pub const OGB_EVENT_NEVER_CONFIRMED: u32 = 2;
+pub const OGB_EVENT_WAS_PREDICTED: u32 = 1;
+pub const OGB_COMMAND_START_MATCH: u32 = 1;
+pub const OGB_COMMAND_STOP_MATCH: u32 = 2;
+pub const OGB_COMMAND_SPAWN: u32 = 3;
+pub const OGB_COMMAND_DESPAWN: u32 = 4;
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of ogb_peer_config"][::core::mem::size_of::<ogb_peer_config>() - 204usize];
@@ -1552,6 +1587,41 @@ const _: () = {
     ["Offset of field: ogb_hud_settings::controls_background_alpha"]
         [::core::mem::offset_of!(ogb_hud_settings, controls_background_alpha) - 36usize];
 };
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_event"][::core::mem::size_of::<ogb_event>() - 64usize];
+    ["Alignment of ogb_event"][::core::mem::align_of::<ogb_event>() - 8usize];
+    ["Offset of field: ogb_event::tick"][::core::mem::offset_of!(ogb_event, tick) - 0usize];
+    ["Offset of field: ogb_event::kind"][::core::mem::offset_of!(ogb_event, kind) - 4usize];
+    ["Offset of field: ogb_event::sim_id"][::core::mem::offset_of!(ogb_event, sim_id) - 8usize];
+    ["Offset of field: ogb_event::other_id"]
+        [::core::mem::offset_of!(ogb_event, other_id) - 12usize];
+    ["Offset of field: ogb_event::confirmed"]
+        [::core::mem::offset_of!(ogb_event, confirmed) - 16usize];
+    ["Offset of field: ogb_event::flags"][::core::mem::offset_of!(ogb_event, flags) - 20usize];
+    ["Offset of field: ogb_event::local"][::core::mem::offset_of!(ogb_event, local) - 24usize];
+    ["Offset of field: ogb_event::observed_tick"]
+        [::core::mem::offset_of!(ogb_event, observed_tick) - 36usize];
+    ["Offset of field: ogb_event::world"][::core::mem::offset_of!(ogb_event, world) - 40usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of ogb_command"][::core::mem::size_of::<ogb_command>() - 24usize];
+    ["Alignment of ogb_command"][::core::mem::align_of::<ogb_command>() - 4usize];
+    ["Offset of field: ogb_command::struct_size"]
+        [::core::mem::offset_of!(ogb_command, struct_size) - 0usize];
+    ["Offset of field: ogb_command::abi_version"]
+        [::core::mem::offset_of!(ogb_command, abi_version) - 4usize];
+    ["Offset of field: ogb_command::kind"][::core::mem::offset_of!(ogb_command, kind) - 8usize];
+    ["Offset of field: ogb_command::connection"]
+        [::core::mem::offset_of!(ogb_command, connection) - 12usize];
+    ["Offset of field: ogb_command::local_index"]
+        [::core::mem::offset_of!(ogb_command, local_index) - 16usize];
+    ["Offset of field: ogb_command::reserved0"]
+        [::core::mem::offset_of!(ogb_command, reserved0) - 17usize];
+    ["Offset of field: ogb_command::reserved1"]
+        [::core::mem::offset_of!(ogb_command, reserved1) - 20usize];
+};
 impl Default for ogb_present {
     fn default() -> Self {
         let mut s = ::core::mem::MaybeUninit::<Self>::uninit();
@@ -1752,5 +1822,20 @@ unsafe extern "C" {
         settings: *const ogb_hud_settings,
         measure: *const ogb_text_measure,
         out_list: *mut ogb_hud_list,
+    ) -> ogb_status;
+    pub fn ogb_peer_poll_events(
+        peer: *mut ogb_peer,
+        out: *mut ogb_event,
+        element_size: u32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ogb_status;
+    pub fn ogb_command_init(command: *mut ogb_command, kind: u32) -> ogb_status;
+    pub fn ogb_peer_command(peer: *mut ogb_peer, command: *const ogb_command) -> ogb_status;
+    pub fn ogb_peer_connections(
+        peer: *mut ogb_peer,
+        out: *mut u32,
+        capacity: u32,
+        out_count: *mut u32,
     ) -> ogb_status;
 }

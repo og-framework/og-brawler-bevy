@@ -18,10 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::app::ScheduleRunnerPlugin;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_og_brawler::{
     Brawler, BrawlerPose, BrawlerTerrain, LocalBrawler, LocalScriptedInputs, OgBrawlerPlugin,
-    OgBrawlerSystems, PeerStatus, RequestLocalPlayerJoin, RequestLocalPlayerLeave,
+    OgBrawlerSystems, PeerCommand, PeerStatus, RequestLocalPlayerJoin, RequestLocalPlayerLeave,
 };
 use og_brawler::{LinkState, PeerConfig, Role, WorldConfig};
 use og_terrain::{ChunkCoord, SeededTerrain, TerrainProvider, WorldManifest};
@@ -115,7 +116,9 @@ fn peer_config(args: &Args) -> og_brawler::Result<(PeerConfig, Option<SeededTerr
     };
     let mut config = config
         .build_identity_seed(args.seed)
-        .spawn_points(&spawn_points());
+        .spawn_points(&spawn_points())
+        .kill_plane(args.kill_plane)
+        .seat_primary_on_connect(!args.host_spawns);
     if let Some(count) = args.max_players {
         config = config.max_players(count);
     }
@@ -313,13 +316,20 @@ fn read_epoch(path: &Path) -> Option<f64> {
         .filter(|epoch| epoch.is_finite())
 }
 
+/// The plugin messages a script step writes: the local-player requests and the host's match commands.
+#[derive(SystemParam)]
+struct ScriptRequests<'w> {
+    joins: MessageWriter<'w, RequestLocalPlayerJoin>,
+    leaves: MessageWriter<'w, RequestLocalPlayerLeave>,
+    commands: MessageWriter<'w, PeerCommand>,
+}
+
 fn run_script(
     mut run: ResMut<ScriptRun>,
     status: Res<PeerStatus>,
     mut inputs: ResMut<LocalScriptedInputs>,
     mut devices: ResMut<devices::DeviceQueue>,
-    mut joins: MessageWriter<RequestLocalPlayerJoin>,
-    mut leaves: MessageWriter<RequestLocalPlayerLeave>,
+    mut requests: ScriptRequests,
     mut exits: MessageWriter<AppExit>,
 ) {
     if run.epoch.is_none() {
@@ -354,10 +364,20 @@ fn run_script(
                 exits.write(AppExit::Success);
             }
             Command::JoinLocal => {
-                joins.write(RequestLocalPlayerJoin);
+                requests.joins.write(RequestLocalPlayerJoin);
             }
             Command::LeaveLocal => {
-                leaves.write(RequestLocalPlayerLeave);
+                requests.leaves.write(RequestLocalPlayerLeave);
+            }
+            Command::MatchStart => {
+                requests
+                    .commands
+                    .write(PeerCommand(og_brawler::Command::StartMatch));
+            }
+            Command::MatchStop => {
+                requests
+                    .commands
+                    .write(PeerCommand(og_brawler::Command::StopMatch));
             }
             command if command.is_device() => devices.0.push(command),
             command => {
@@ -504,6 +524,10 @@ fn main() -> ExitCode {
     };
     if script.has_device_steps() && !args.devices {
         eprintln!("standin: the script's key, mouse, cursor and look commands need --devices");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    if script.has_match_steps() && !args.host_spawns {
+        eprintln!("standin: the script's match start and match stop need --server --host-spawns");
         return ExitCode::from(EXIT_USAGE);
     }
     let log_path = Path::new("runs")

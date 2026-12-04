@@ -2,11 +2,11 @@
 # bevy_og_brawler — rationale
 
 For `crates/bevy_og_brawler` (version 0, og-brawler-bevy task 6; the camera lend, task 24a; local co-op, task 55;
-streamed terrain, task 11, §10; drawing and the camera, tasks 16 and 57, §11; the visualization, task 19, §13; the HUD, task 37b, §14): the
+streamed terrain, task 11, §10; drawing and the camera, tasks 16 and 57, §11; the visualization, task 19, §13; the HUD, task 37b, §14; the events and commands, task 29, §15): the
 Bevy plugin that owns one og-brawler session peer and drives it from Bevy's schedule. It sits on the safe crate
-`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Six guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
+`og-brawler` (`OgbCrates-rationale.md`) and adds no C++. Seven guards, in `BevyOgBrawler-guards.md`: G-01, an entity's tags
 are its spawn's (§9); G-02, a brawler moves by its `Transform`, never by its mesh (§11); G-03 and G-04, the devices'
-move keys and cursor (§12); G-05, the gamepads' connection order (§12); G-06, a departed player's input is cleared (§9). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
+move keys and cursor (§12); G-05, the gamepads' connection order (§12); G-06, a departed player's input is cleared (§9); G-07, the events polled after stop (§15). The frame-thread rule is the compiler's (§2), and the camera lend's rules are its tests' (§7, §8).
 
 <!-- lint-external-ref: EKeys -- Unreal Engine's key-name struct (InputCoreTypes), not a name of this tree -->
 <!-- lint-external-ref: NonSend -- Bevy's non-Send resource parameter (bevy_ecs), not a file of this tree -->
@@ -623,3 +623,20 @@ scoreboard, the controls HUD, the local-player notice and the co-op hint. It is 
   scheme row's key must set the scheme that lights that row; H then opens the legend (the list grows to the open
   panel's) and the pad's View closes it. **Seen failing** with round 1's `Digit1` to `Digit4` scheme keys:
   `the panel shows "7" (row "7"); Bevy's Key(Digit7) did []`.
+
+## 15. Gameplay events and match commands (task 29)
+
+The C ABI's events and commands (`OgbEvents-rationale.md`, `OgbCapi-rationale.md` §16) reach Bevy as two messages.
+
+- **`BrawlerEvent(Event)`.** `poll_events`, in `OgBrawlerSystems::Frame` after `drive_peer`, drains every record the
+  peer's frame queued (`Peer::poll_events_into`), logs each as `[OgBevy.Event] tick= kind= id= other= state=
+  was_predicted= observed= world=(...)` and writes it as a message. A system that plays a sound or keeps a score reads
+  `BrawlerEvent` and acts on `Event::confirmed()`; a predicted record is for effects a host can take back. It runs only
+  while the peer is started; `stop_on_exit` polls once more after `stop` (G-07).
+- **`PeerCommand(Command)`.** `run_commands`, in the same set before `drive_peer`, sends each message to
+  `Peer::command` and logs `[OgBevy.Command] <command> ok` or `refused: <error>`. A command is refused off the authority,
+  before the session starts, and while the config's `seat_primary_on_connect` is on (`OgbCapi-guards.md` G-27); the
+  stand-in turns it off with `--host-spawns` (`Standin-rationale.md` §15).
+- **The order of the frame set** is `stream_terrain`, `run_commands`, `drive_peer`, `poll_events`,
+  `read_local_player_notice`: a command written in `Update` is applied in the next frame's `PreUpdate` before the peer
+  steps, and the events `drive_peer`'s peer frame queued are read in the same Bevy frame.

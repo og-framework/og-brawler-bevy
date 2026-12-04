@@ -5,7 +5,8 @@ For `tools/scenario/` (og-brawler-bevy task 6; the `coop` scenario, task 55): `s
 scripts), `run.py` (runs one scenario as processes), `check.py` (checks a run's logs) and `test_check.py` (its
 self-test); for `coop`, `coop.py`, `coop_check.py` and `test_coop_check.py` (§7); for `terrain_walk`, `terrain_walk.py`,
 `terrain_check.py` and `test_terrain_check.py` (§8); for `duel`, `duel.py`, `duel_check.py` and `test_duel_check.py`
-(§9, task 20). It is og-sim-session's
+(§9, task 20); for the gameplay events, `events_check.py`, `test_events_check.py` and the `host_match` scenario,
+`host_match.py` (§10, task 29). It is og-sim-session's
 headless scenario (`extern/og-sim-session/og-sim-session/tests/HeadlessScenario.h`, rationale
 `HeadlessScenario-rationale.md` there) with the brawler instead of the test game, and one process per peer over UDP on
 127.0.0.1 instead of one thread per peer. Python 3 standard library only; the scripts write no bytecode.
@@ -30,6 +31,11 @@ Run from the repository root after `cargo build -p standin`; `run.py` uses `targ
 <!-- lint-external-ref: terrain_walk -- the scenario name run.py and check.py take, and the module tools/scenario/terrain_walk.py; the lint does not index .py files -->
 <!-- lint-external-ref: client_anchor -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
 <!-- lint-external-ref: last_leg_seconds -- a key of run.json, written by tools/scenario/run.py; the lint does not index .py files -->
+<!-- lint-external-ref: host_match -- the scenario name run.py takes, and the module tools/scenario/host_match.py; the lint does not index .py files -->
+<!-- lint-external-ref: one_record_per_state -- a check name events_check.py prints, in tools/scenario/events_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: confirmed_by_server -- a check name events_check.py prints, in tools/scenario/events_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: unconfirmed_flagged -- a check name events_check.py prints, in tools/scenario/events_check.py; the lint does not index .py files -->
+<!-- lint-external-ref: relogged_once -- a check name events_check.py prints, in tools/scenario/events_check.py; the lint does not index .py files -->
 <!-- lint-external-ref: t11_run1 -- a run's tag: run.py's output folder runs/t11_run1, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t11_run3 -- a run's tag: run.py's output folder runs/t11_run3, which git ignores and the lint does not index -->
 <!-- lint-external-ref: t20_final1 -- a run's tag: run.py's output folder runs/t20_final1, which git ignores and the lint does not index -->
@@ -507,3 +513,39 @@ for each start. CAND had 1 for every start.
       start, thresholds of 1 s and of 100 ms, and stalls assigned to the window before;
     - for `agreement`: always passing, always gated, either side ignored, no stepped span, a `Stall` line starting a
       pass, `[Resim.Pre]` starting none, and earlier passes kept.
+
+## 10. Gameplay events: `events_check.py`, `--kill-plane` and the `host_match` scenario (task 29)
+
+```
+python tools/scenario/run.py duel --tag <T> --kill-plane 1.0
+python tools/scenario/run.py host_match --tag <T>
+python tools/scenario/events_check.py runs/<T> [--match]
+python tools/scenario/test_events_check.py
+```
+
+`events_check.py` holds each peer's `[OgBevy.Event]` lines against the simulation's own lines in the same log:
+`[Ringout.death]`, `[Ringout.respawn]` and `[Machine.transition] ... -> HitFlinch`, each keyed by (kind, tick, id).
+
+- **The server:** every logged transition has exactly one `confirmed` event with its tick and id (`server:ringout_death`,
+  `server:respawn`, `server:hit`: none dropped, none doubled, none the server never logged), and every server event is
+  a plain `confirmed`, never predicted first (`server:all_confirmed`).
+- **Each client:** at most one record per key and state (`one_record_per_state`); every `confirmed` key is one the
+  server logged (`confirmed_by_server`); every predicted key the server never logged is flagged `never_confirmed` once
+  the client's newest observed tick is 24 ticks past it (`unconfirmed_flagged`, twice the C ABI's tolerance); and a
+  transition the client logged more than once, as resimulations re-log it, has one record per state
+  (`relogged_once`). Keys flagged `never_confirmed` though the server logged them are reported, not failed
+  (`OgbEvents-rationale.md` §6).
+- **`--match`:** the server's `[OgbCapi.Command]` lines start with `start_match`, two `spawned`, `stop_match`, two
+  `despawned`, `start_match` and two `spawned` (`server:match_round_trip`); the first two despawns are the stop's
+  (`server:stop_despawns`); and no `[OgBevy.Command]` was refused (`server:commands_ok`).
+- **`--kill-plane <h>`** (`duel` only) passes the plane to every role and records it in `run.json`. The duel's walkers
+  stand 1.4 to 3.0 m up in the sim frame on terrain seed 7, so 1.0 kills a walker that walks off the high ground and
+  respawns it at the ring. ⚠ The respawn is a teleport: `check.py duel`'s terrain and late-join checks assume none, so
+  they fail on a kill-plane run; run `events_check.py` on it, and `check.py duel` on a duel without the plane.
+- **`host_match`** (`host_match.py`): a server with `--host-spawns` and two idle clients. The server's script starts a
+  match at tick 120, stops it at 720 and starts another at 960; the clients quit at 1440 and the server at 1560, so the
+  second match ends by disconnects (`why=disconnected`).
+- **`test_events_check.py`** runs the check on written logs: a passing run, then a dropped event, a doubled event, an
+  event the server never logged, a server event not plainly confirmed, a prediction confirmed though the server never
+  logged it, an unflagged prediction (and a recent one, which passes), a repeated record of a re-logged transition, and
+  a match with no stop or a refused command; each fails its own check.

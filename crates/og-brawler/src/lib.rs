@@ -4,6 +4,7 @@
 mod config;
 mod draw_list;
 mod error;
+mod events;
 mod hud;
 mod log_sink;
 mod peer;
@@ -19,6 +20,7 @@ pub use draw_list::{
     VizSphere, VizVertex,
 };
 pub use error::{Error, Result};
+pub use events::{Command, Event, EventKind, EventState};
 pub use hud::{
     ControlsHud, HUD_SMALL_FONT, Hud, HudColor, HudCommand, HudCommandKind, HudDraw, HudHash,
     HudLine, HudList, HudMeasure, HudRect, HudRow, HudSettings, HudString, HudText, MatchHud,

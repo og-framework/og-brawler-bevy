@@ -151,6 +151,21 @@ typedef int32_t ogb_status;
 #define OGB_HUD_STRING_SESSION_FULL 2u
 #define OGB_HUD_STRING_LOCAL_COOP_HINT 3u
 
+#define OGB_EVENT_RINGOUT_DEATH 1u
+#define OGB_EVENT_RESPAWN 2u
+#define OGB_EVENT_HIT 3u
+
+#define OGB_EVENT_PREDICTED 0u
+#define OGB_EVENT_CONFIRMED 1u
+#define OGB_EVENT_NEVER_CONFIRMED 2u
+
+#define OGB_EVENT_WAS_PREDICTED 1u
+
+#define OGB_COMMAND_START_MATCH 1u
+#define OGB_COMMAND_STOP_MATCH 2u
+#define OGB_COMMAND_SPAWN 3u
+#define OGB_COMMAND_DESPAWN 4u
+
 typedef struct ogb_peer ogb_peer;
 
 typedef struct ogb_hud ogb_hud;
@@ -677,6 +692,30 @@ typedef struct ogb_hud_settings
 	float    controls_background_alpha;
 } ogb_hud_settings;
 
+typedef struct ogb_event
+{
+	uint32_t tick;
+	uint32_t kind;
+	uint32_t sim_id;
+	uint32_t other_id;
+	uint32_t confirmed;
+	uint32_t flags;
+	float    local[3];
+	uint32_t observed_tick;
+	double   world[3];
+} ogb_event;
+
+typedef struct ogb_command
+{
+	uint32_t struct_size;
+	uint32_t abi_version;
+	uint32_t kind;
+	uint32_t connection;
+	uint8_t  local_index;
+	uint8_t  reserved0[3];
+	uint32_t reserved1;
+} ogb_command;
+
 #ifdef __cplusplus
 #define OGB_ABI_ASSERT(condition, message) static_assert(condition, message)
 #define OGB_ALIGNOF(type) alignof(type)
@@ -729,6 +768,8 @@ OGB_ABI_ASSERT(sizeof(ogb_hud_list) == 80u && OGB_ALIGNOF(ogb_hud_list) == 8u, "
 OGB_ABI_ASSERT(sizeof(ogb_hud_row) == 28u && OGB_ALIGNOF(ogb_hud_row) == 4u, "ogb_hud_row is 28 bytes, aligned to 4");
 OGB_ABI_ASSERT(sizeof(ogb_match_hud) == 88u && OGB_ALIGNOF(ogb_match_hud) == 8u, "ogb_match_hud is 88 bytes, aligned to 8");
 OGB_ABI_ASSERT(sizeof(ogb_hud_settings) == 40u && OGB_ALIGNOF(ogb_hud_settings) == 4u, "ogb_hud_settings is 40 bytes, aligned to 4");
+OGB_ABI_ASSERT(sizeof(ogb_event) == 64u && OGB_ALIGNOF(ogb_event) == 8u, "ogb_event is 64 bytes, aligned to 8");
+OGB_ABI_ASSERT(sizeof(ogb_command) == 24u && OGB_ALIGNOF(ogb_command) == 4u, "ogb_command is 24 bytes, aligned to 4");
 
 uint32_t ogb_abi_version(void);
 
@@ -819,6 +860,14 @@ ogb_status ogb_hud_string(uint32_t which, const char** out_text, uint32_t* out_l
 ogb_status ogb_hud_build(ogb_hud* hud, const ogb_match_hud* state, const ogb_text_measure* measure, ogb_hud_list* out_list);
 
 ogb_status ogb_peer_hud(ogb_peer* peer, const ogb_hud_settings* settings, const ogb_text_measure* measure, ogb_hud_list* out_list);
+
+ogb_status ogb_peer_poll_events(ogb_peer* peer, ogb_event* out, uint32_t element_size, uint32_t capacity, uint32_t* out_count);
+
+ogb_status ogb_command_init(ogb_command* command, uint32_t kind);
+
+ogb_status ogb_peer_command(ogb_peer* peer, const ogb_command* command);
+
+ogb_status ogb_peer_connections(ogb_peer* peer, uint32_t* out, uint32_t capacity, uint32_t* out_count);
 
 #ifdef __cplusplus
 }
