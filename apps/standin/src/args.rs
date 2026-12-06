@@ -15,13 +15,15 @@ pub const USAGE: &str = "usage:
           [--max-players <1..8>] [--kill-plane <H>] [FLOOR | TERRAIN]
            (--kill-plane is the ring-out plane's height in world metres, the same on server and clients; default
            og-brawler's: the terrain's lowest height less a margin, or the authored plane on the floor)
-           (without --headless the client opens a 1280x720 window, VSync, at most 60 fps; F12 saves a screenshot,
+           (without --headless the client opens a 1280x720 window, VSync, at most 60 fps unless --cap-at off;
+           F12 saves a screenshot,
            and each --screenshot-at saves one at that script tick, both under runs/<T>/screenshots; --devices drives
            the local players by the keyboard, the mouse and the gamepads, and lets the script's key, mouse, cursor
            and look commands write synthetic device events)
-  RENDER:  [--cap-at first|last|loop] [--frame-latency bevy|1|2|3] [--pipelined on|off] [--anatomy]
+  RENDER:  [--cap-at first|last|loop|off] [--frame-latency bevy|1|2|3] [--pipelined on|off] [--anatomy]
            (the windowed client's frame: where the 60 fps cap waits, in First, in Last or in the event loop before
-           the input is pumped, default loop; the swap chain's maximum frame latency, default 1 (bevy leaves
+           the input is pumped, default loop, or off: no cap and no VSync, updated continuously, focused or not;
+           the swap chain's maximum frame latency, default 1 (bevy leaves
            Bevy's own, 2); Bevy's pipelined rendering, default off; --anatomy logs one [Standin.Anatomy] line per frame when the
            app exits)
   FLOOR:   [--floor-half-extents <X,Y,Z>] [--floor-centre <X,Y,Z>]
@@ -61,6 +63,7 @@ pub enum CapAt {
     First,
     Last,
     Loop,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +177,10 @@ impl Args {
                         "first" => CapAt::First,
                         "last" => CapAt::Last,
                         "loop" => CapAt::Loop,
-                        other => return Err(format!("--cap-at {other}: not first, last or loop")),
+                        "off" => CapAt::Off,
+                        other => {
+                            return Err(format!("--cap-at {other}: not first, last, loop or off"));
+                        }
                     };
                     render_flags.push(word.clone());
                 }
@@ -636,6 +642,9 @@ mod tests {
             (today.cap_at, today.frame_latency, today.pipelined),
             (CapAt::Last, None, true)
         );
+        let mut words = client.to_vec();
+        words.extend(["--cap-at", "off"]);
+        assert_eq!(parse(&words).unwrap().render.cap_at, CapAt::Off);
         for frames in ["2", "3"] {
             let mut words = client.to_vec();
             words.extend(["--frame-latency", frames]);
@@ -648,7 +657,7 @@ mod tests {
             (
                 "--cap-at",
                 "middle",
-                "--cap-at middle: not first, last or loop",
+                "--cap-at middle: not first, last, loop or off",
             ),
             (
                 "--frame-latency",

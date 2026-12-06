@@ -8,18 +8,23 @@ Prohibitions for `cpp/capi/OgbControls.h`. Each has a tag at its site. Ids are n
 <!-- lint-external-ref: onAim -- a handler of og-brawler-unreal's Source/OGBrawlerUnreal/OGBrawlerInputCollectionComponent.cpp, outside this tree -->
 <!-- lint-external-ref: OGBrawlerInputCollectionComponent.cpp -- og-brawler-unreal's Source/OGBrawlerUnreal file, outside this tree -->
 <!-- lint-external-ref: updateGameThreadCache -- a method of og-brawler-unreal's Source/OGBrawlerUnreal/OGBrawlerInputCollectionComponent.cpp, outside this tree -->
+<!-- lint-external-ref: onMoveStick -- a handler of og-brawler-unreal's Source/OGBrawlerUnreal/OGBrawlerInputCollectionComponent.cpp, outside this tree -->
+<!-- lint-external-ref: FSceneViewport::OnAnalogValueChanged -- Unreal Engine's viewport method (Engine/Source/Runtime/Engine/Private/Slate/SceneViewport.cpp), not a name of this tree -->
+<!-- lint-external-ref: SceneViewport.cpp -- Unreal Engine's source file (Engine/Source/Runtime/Engine/Private/Slate), not a file of this tree -->
+<!-- lint-external-ref: Gamepad_RightY -- Unreal Engine's EKeys gamepad key name, not a name of this tree -->
+<!-- lint-external-ref: PlayerInput.cpp -- Unreal Engine's source file (Engine/Source/Runtime/Engine/Private/UserInterface), not a file of this tree -->
 
-## G-01 — the move keys and the left stick are flipped, the right stick is not
+## G-01 — the move keys and the left stick are flipped
 
-- **Site:** `cpp/capi/OgbControls.h`, `flippedYOf` and `asArrivesOf`, and their uses in `LocalControls::apply`.
-- **Prohibition:** do not flip the right stick's y, and do not stop flipping the move keys' and the left stick's y.
-  Do not flip either stick in the host instead.
-- **Consequence:** Unreal's `onMove` and `onMoveStick` store `v.Y * -1` and `onAim` stores `v.Y` as it arrives
-  (`OGBrawlerInputCollectionComponent.cpp`). og-brawler's routing reads those conventions, so a changed sign aims or walks
-  the brawler mirrored up and down the screen, on the stick scheme that reads it (`OgbControls-rationale.md` §2).
-- **Seen failing:** with `asArrivesOf` replaced by `flippedYOf` for the right stick, the golden case
-  `OgbControls.The17aDeviceTableThroughSetControlsGivesThePreMoveBytes` fails at its first right-stick row (row 30,
-  script frame 15's visualization input).
+- **Site:** `cpp/capi/OgbControls.h`, `flippedYOf`, and its uses in `LocalControls::apply`.
+- **Prohibition:** do not stop flipping the move keys' and the left stick's y, and do not flip them in the host instead.
+- **Consequence:** Unreal's engine hands the move keys and the left stick up-positive, and its `onMove` and `onMoveStick`
+  store `v.Y * -1` (`OGBrawlerInputCollectionComponent.cpp`). og-brawler's routing reads stick up as −y, so a changed
+  sign walks the brawler mirrored up and down the screen (`OgbControls-rationale.md` §2). The right stick has its own
+  rule (G-04).
+- **Seen failing:** task 91's mutant in a sibling copy, with `asArrivesOf` for the left stick: the golden case
+  `OgbControls.The17aDeviceTableThroughSetControlsGivesThePreMoveBytes` fails at row 32 (script frame 16's
+  visualization input), and `OgbControls.EachPhysicalInputReachesOgBrawlerAsUnrealsPathHandsIt` at its left stick rows.
 - **What breaks if it moves:** nothing, if the signs move with it; the ABI's documented sign is y up for both sticks.
 
 ## G-02 — stage in Unreal's order
@@ -54,3 +59,23 @@ Prohibitions for `cpp/capi/OgbControls.h`. Each has a tag at its site. Ids are n
   fails for the right stick and for the D-pad move keys: the latch stays off the frame after the nudge. The golden
   passes that mutant, because 17a's script never holds a stick or the D-pad while its cursor moves.
 - **What breaks if it moves:** nothing.
+
+## G-04 — the right stick's y is negated, from +0
+
+- **Site:** `cpp/capi/OgbControls.h`, `viewportRightStickOf`, and its use in `LocalControls::apply`.
+- **Prohibition:** do not pass the right stick's y as it arrives, do not negate it by multiplying by −1, and do not
+  negate it in the host instead.
+- **Consequence:** Unreal's `FSceneViewport::OnAnalogValueChanged` (`SceneViewport.cpp`) negates `Gamepad_RightY`, and
+  only that key, before Enhanced Input sees it; `onAim` then stores `v.Y` as it arrives. So og-brawler gets stick up as
+  −y on both sticks. With the y as it arrives, stick up aims toward the camera and the solo orbit's stick pitch is
+  inverted: the user's report of 2026-12-06 (task 91). Unreal's key state adds each event to an accumulator that starts
+  each frame at +0 (`PlayerInput.cpp`), so a released stick reaches `onAim` as (0, +0); `0.f - y` gives that +0, and
+  `y * -1.f` gives −0.
+- **Seen failing:** task 91's mutants in a sibling copy. With `asArrivesOf` for the right stick (the code before task
+  91), `OgbControls.EachPhysicalInputReachesOgBrawlerAsUnrealsPathHandsIt` fails at its right stick rows,
+  `OgbCamera.TheSoloOrbitsRatesEqualUnrealsAtEveryFrameDelta` at the stick pitch (+80 °/s, held at the 80° limit,
+  against Unreal's −110 °/s), and the golden case at row 30 (script frame 15's visualization input). With
+  `-1.f * stick[1]`, `OgbControls.AReleasedRightStickNotesUnrealsPositiveZero` fails ((0, −0) against (0, 0)), and so
+  do the convention table's right stick left and right rows; the golden passes that mutant, because each of 17a's
+  releases posts −0, which the multiply also turns into +0.
+- **What breaks if it moves:** nothing, if the sign moves with it; the ABI's documented sign is y up for both sticks.

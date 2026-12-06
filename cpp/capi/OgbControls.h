@@ -97,6 +97,12 @@ inline glm::vec2 flippedYOf(const float (&stick)[2])
 	return glm::vec2(stick[0], stick[1] * -1.f);
 }
 
+// ⛔G-04  docs/OgbControls-guards.md
+inline glm::vec2 viewportRightStickOf(const float (&stick)[2])
+{
+	return glm::vec2(stick[0], 0.f - stick[1]);
+}
+
 inline glm::vec2 asArrivesOf(const float (&stick)[2])
 {
 	return glm::vec2(stick[0], stick[1]);
@@ -108,9 +114,20 @@ inline bool actuatedOrChanged(const glm::vec2& value, const glm::vec2& last)
 	return value != glm::vec2(0.f, 0.f) || value != last;
 }
 
+inline constexpr float kUnrealMouse2DSensitivity = 0.07f;
+
+constexpr float unrealLookUnitOf(float pixels)
+{
+	return static_cast<float>(static_cast<double>(pixels) * static_cast<double>(kUnrealMouse2DSensitivity));
+}
+
+static_assert(unrealLookUnitOf(100.f) == 7.f,
+	"A look unit is Unreal's Mouse2D AxisConfig sensitivity (0.07, applied by Enhanced Input as a Scalar on mouse keys) "
+	"times the mouse motion in pixels; without it the mouse orbits the camera 14.3 times as fast as Unreal (task 91)");
+
 inline glm::vec2 lookUnitsOf(const float (&look)[2])
 {
-	return glm::vec2(look[0] * -1.f, look[1]);
+	return glm::vec2(-unrealLookUnitOf(look[0]), unrealLookUnitOf(look[1]));
 }
 
 class LocalControls
@@ -133,7 +150,7 @@ public:
 		if (actuatedOrChanged(leftStick, m_lastLeftStick))
 			m_collection.noteLeftStick(flippedYOf(controls.left_stick), brawlerInputCollection::loadRoutingSettings());
 		if (actuatedOrChanged(rightStick, m_lastRightStick))
-			m_collection.noteRightStick(rightStick, brawlerInputCollection::loadRoutingSettings());
+			m_collection.noteRightStick(viewportRightStickOf(controls.right_stick), brawlerInputCollection::loadRoutingSettings());
 		m_lastMoveKeys = moveKeys;
 		m_lastLeftStick = leftStick;
 		m_lastRightStick = rightStick;

@@ -371,7 +371,7 @@ pub struct Controls {
     pub left_stick: [f32; 2],
     /// The right stick: x right, y up.
     pub right_stick: [f32; 2],
-    /// The mouse motion this frame: x right, y down.
+    /// The mouse motion this frame in pixels: x right, y down.
     pub look: [f32; 2],
     /// The cursor, when the window has one.
     pub cursor: Option<Cursor>,

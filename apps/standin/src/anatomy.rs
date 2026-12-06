@@ -114,7 +114,7 @@ pub(crate) fn install(app: &mut App, cap_at: CapAt) {
     let rendered = Arc::new(Mutex::new(Vec::new()));
     let cap_schedule = match cap_at {
         CapAt::First => First.intern(),
-        CapAt::Last | CapAt::Loop => Last.intern(),
+        CapAt::Last | CapAt::Loop | CapAt::Off => Last.intern(),
     };
     app.init_resource::<AnatomyFrame>()
         .insert_resource(Anatomy {

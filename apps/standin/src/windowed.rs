@@ -65,9 +65,13 @@ pub(crate) fn install(
     pending.sort_unstable();
     pending.dedup();
     let [r, g, b] = SKY_SRGB;
+    let present_mode = match render.cap_at {
+        CapAt::Off => PresentMode::AutoNoVsync,
+        CapAt::First | CapAt::Last | CapAt::Loop => PresentMode::AutoVsync,
+    };
     log::info!(
         target: LOG_TARGET,
-        "[Standin.Render] cap_at={:?} frame_latency={} pipelined={} anatomy={} present_mode=AutoVsync",
+        "[Standin.Render] cap_at={:?} frame_latency={} pipelined={} anatomy={} present_mode={present_mode:?}",
         render.cap_at,
         render
             .frame_latency
@@ -79,7 +83,7 @@ pub(crate) fn install(
         primary_window: Some(Window {
             title: format!("og-brawler-bevy standin ({role})"),
             resolution: WindowResolution::new(WIDTH, HEIGHT).with_scale_factor_override(1.0),
-            present_mode: PresentMode::AutoVsync,
+            present_mode,
             desired_maximum_frame_latency: render.frame_latency,
             ..default()
         }),
@@ -140,6 +144,10 @@ pub(crate) fn install(
                 unfocused_mode: every_frame,
             })
             .add_systems(Last, log_frame_times);
+        }
+        CapAt::Off => {
+            app.insert_resource(WinitSettings::continuous())
+                .add_systems(Last, log_frame_times);
         }
     }
     if render.anatomy {

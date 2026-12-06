@@ -219,7 +219,7 @@ pub struct PrimaryDevices {
     pub legend_pressed: bool,
     /// `ATTACK_BUTTONS` held: left, right.
     pub attacks: [bool; 2],
-    /// The mouse motion this frame: x right, y down.
+    /// The mouse motion this frame in pixels: x right, y down.
     pub motion: Vec2,
     /// The cursor, when the window has one and the lent camera sees it.
     pub cursor: Option<Cursor>,

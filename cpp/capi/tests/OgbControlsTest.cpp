@@ -125,7 +125,7 @@ ogb_controls controlsOfFrame(const brawlerInputCollectionTest::ScriptFrame& fram
 	controls.left_stick[0] = held.leftStick.x;
 	controls.left_stick[1] = held.leftStick.y;
 	controls.right_stick[0] = held.rightStick.x;
-	controls.right_stick[1] = held.rightStick.y;
+	controls.right_stick[1] = -held.rightStick.y;
 	if (frame.primaryCursor)
 	{
 		controls.flags |= OGB_CONTROLS_PRIMARY | OGB_CONTROLS_CURSOR;

@@ -219,7 +219,7 @@ Code 2 and a refused config end the process before the app is built. Every later
 A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms run loop:
 - **`DefaultPlugins`** with one 1280×720 window (scale factor forced to 1, so the window and its screenshots are 1280×720
   on a scaled desktop too), `PresentMode::AutoVsync`, titled with the role, and a 60 fps cap on a display faster than
-  60 Hz. Where the cap waits, the swap chain's frame latency and Bevy's pipelined rendering are the render switches
+  60 Hz (`--cap-at off` drops both). Where the cap waits, the swap chain's frame latency and Bevy's pipelined rendering are the render switches
   (§13); by default the cap waits in Bevy's event loop, the swap chain holds at most one frame and rendering is not
   pipelined.
 - **`BrawlerRenderPlugin`** (`BevyOgBrawler-rationale.md` §11): the brawlers and the terrain chunks.
@@ -233,7 +233,7 @@ A client without `--headless` adds, instead of `MinimalPlugins` and the 10 ms ru
   taken at.
 - **Frame times:** from the session's start, the time between `Update` passes. When the app exits, `Last` logs
   `[Standin.FrameTime] frames= p50= p99= max=` in milliseconds (nearest-rank percentiles). At start it logs the render
-  switches (§13): `[Standin.Render] cap_at=… frame_latency=… pipelined=… anatomy=… present_mode=AutoVsync`.
+  switches (§13): `[Standin.Render] cap_at=… frame_latency=… pipelined=… anatomy=… present_mode=…`.
 
 The scenario harness still runs headless clients only (`tools/scenario/run.py` passes `--headless`). Task 16's windowed
 run (a server and one windowed client on the terrain walk's script, `Scenario-rationale.md`) used a launcher of its own
@@ -321,7 +321,7 @@ and a `--headless` client refuse each of them, exit 2):
 
 | Switch | Values | Default | What it changes |
 |---|---|---|---|
-| `--cap-at` | `first`, `last`, `loop` | `loop` | where the 60 fps cap waits |
+| `--cap-at` | `first`, `last`, `loop`, `off` | `loop` | where the 60 fps cap waits, or no cap |
 | `--frame-latency` | `bevy`, `1`, `2`, `3` | `1` | the window's `desired_maximum_frame_latency`: `bevy` leaves it unset (Bevy's own, 2) |
 | `--pipelined` | `on`, `off` | `off` | Bevy's `PipelinedRenderingPlugin`: `off` disables it in `DefaultPlugins` |
 | `--anatomy` | flag | off | logs one `[Standin.Anatomy]` line per frame when the app exits |
@@ -335,6 +335,10 @@ and a `--headless` client refuse each of them, exit 2):
   focused and unfocused windows, reacting to no event. Bevy's winit loop waits in the event loop, where key messages
   arrive, and starts each update on a 16.67 ms schedule (a late update starts at once and the schedule restarts from it,
   so it never runs above 60 fps). The input is pumped right before the update that reads it.
+- `off` (task 91): no cap. `PresentMode::AutoNoVsync`, and `WinitSettings::continuous()`, so the window updates as fast
+  as it renders, focused or not. It is for measuring a frame-rate-dependent path at a high, uncapped frame rate, as the
+  host game runs; task 91's windowed run compared the camera's rates there and at the default cap. `--anatomy` stamps
+  the cap's place in `Last`, around no wait.
 
 **Pipelined rendering** renders frame N on the render thread while the main thread runs frame N+1, so a frame's present
 comes a frame after its update. `off` renders and presents in the same update.
