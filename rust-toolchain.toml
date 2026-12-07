@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BUSL-1.1
+# docs/OgbBuild-rationale.md
+
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "default"
