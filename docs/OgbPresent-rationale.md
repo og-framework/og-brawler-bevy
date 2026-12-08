@@ -44,13 +44,15 @@ buffers that `ogb_peer_present` returns as views. Guards: `OgbPresent-guards.md`
    `editVizQuery` and `getVizReader` are the runtime's.
 2. The brawlers are the roster's listed sim ids, ascending. Unreal draws from each character's component tick;
    ascending sim id is this port's order.
-3. A brawler's states are made once, the first frame its display state exists and its physics slot is known: the
-   target-visualization query volume (a sphere of twice the attack circle's outer radius, `bodyAndGuard`, routed as
-   `queryRouting`, the descriptor of Unreal's `initializeWithManager`) is registered with the runtime's
-   `registerVizVolume`, and the target, aim and block-prediction states are built over it, as Unreal does. A brawler
-   whose slot is not yet known is skipped and retried the next frame (Unreal's `Retry`). The runtime has no unregister,
-   so the states are kept while the brawler is listed (G-21); a brawler that leaves the roster drops its states and its
-   volume stays registered.
+3. A brawler's states are made once, the first frame its display state exists and its physics slot is known.
+   og-brawler's `registerVizVolumes` builds the target-visualization query volume's descriptor (a sphere of twice the
+   attack circle's outer radius, `bodyAndGuard`, routed as `queryRouting`, the descriptor of Unreal's
+   `initializeWithManager`) and hands it to `vizStatesFor`'s registrar. The registrar looks up the brawler's physics
+   slot and registers the volume with the runtime's `registerVizVolume`, and the target, aim and block-prediction states
+   are built over it, as Unreal does. `vizStatesFor` stores the states, and counts the volume, only when the
+   registration succeeded. A brawler whose slot is not yet known is skipped and retried the next frame (Unreal's
+   `Retry`). The runtime has no unregister, so the states are kept while the brawler is listed (G-21); a brawler that
+   leaves the roster drops its states and its volume stays registered.
 4. The local input: a local player driven by `ogb_peer_set_controls` gives the 17b `LocalControls` (aim direction and
    `visualizationInput`, the live sample's `buildLatestVisualizationInput`); a local player driven by
    `ogb_peer_set_scripted_input` gives the last posted `PlayerInput` and its aim; a remote brawler gives none. Unreal

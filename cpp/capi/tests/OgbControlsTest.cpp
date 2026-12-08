@@ -18,7 +18,7 @@
 #include "og_brawler.h"
 
 #define WITH_LOW_LEVEL_TESTS 1
-#include "../../../extern/og-brawler-tests/Source/OGBrawlerTests/BrawlerInputCollectionTest.cpp"
+#include "BrawlerInputCollectionTest.cpp"
 #undef WITH_LOW_LEVEL_TESTS
 
 namespace

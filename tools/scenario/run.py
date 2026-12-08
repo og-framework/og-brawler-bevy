@@ -418,7 +418,7 @@ def main():
         extra_args = terrain_extra_args(args.bad_terrain_seed, args.provider_delay, args.anchor, args.client_anchor,
                                         args.anchor_range)
     if args.scenario == "duel":
-        extra_args = {role: duel.peer_args(args.grid_k) for role in duel.ROLES}
+        extra_args = {role: duel.peer_args(args.grid_k) + duel_plan.role_args(role) for role in duel.ROLES}
         if args.late_provider_delay is not None:
             extra_args[duel.LATE_CLIENT] += ["--provider-delay", "%g" % args.late_provider_delay]
         if args.kill_plane is not None:

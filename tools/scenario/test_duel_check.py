@@ -26,6 +26,12 @@ OVER = "[Terrain.Horizon] lead=7 inputDelay=6 configuredLead=6 configuredInputDe
 STARTED = "[OgBevy.Peer] session started"
 STEP = "[PredictionSimulation] tick=%d kind=%s advance=%s"
 PHANTOM = "[Machine.transition] id=2 tick=800 Idle -> HitFlinch (inbound hit, reaction=0 dwell=0.5000)"
+HADOUKEN = "[Machine.transition] id=%d tick=%d Idle -> Attacking (Hadouken, projectile spawn requested) endTick=%d"
+HADOUKEN_REPEAT = ("[Machine.transition] id=%d tick=%d Attacking -> Attacking (Hadouken repeat, projectile spawn "
+                   "requested) endTick=%d")
+EXPIRED = "[Projectile.lifetime] id=%d tick=%d slot %d expired (elapsed=0.883)"
+POOL_FULL = "[Projectile.poolFull] id=%d tick=%d dropped spawn request"
+PAD = "[Standin.Pad] connected entity=70v0 name=standin pad 0"
 STALL = ("gap", 0.4)
 SHORT = ("gap", 0.2)
 FRAME = "[Test.Frame]"
@@ -167,6 +173,8 @@ class Run:
         self.horizons = {role: [HORIZON % tick for tick in range(300, 3000, 300)] for role in duel.CLIENTS}
         self.windowed = set()
         self.combat = True
+        self.projectile = [HADOUKEN % (3, 17500, 17545), EXPIRED % (3, 17553, 0)]
+        self.extra["client3"] = [PAD]
 
     def command(self, role):
         if role == "server":
@@ -180,6 +188,7 @@ class Run:
         server = [self.world["server"], GUARD] + target_lines() + chunk_lines(self.anchor) + self.hits["server"]
         server += trace_lines(1, walks[1], 0) + trace_lines(2, walks[2], 0)
         server += ["[OgBevy.Brawler] spawned sim_id=3 local=0 local_index=none"] + trace_lines(3, joiner, 0)
+        server += self.projectile
         write_log(run_dir / "server.log", "server", 0, server + self.extra["server"])
         for role in duel.CLIENTS:
             own = OWN[role]
@@ -214,7 +223,7 @@ class DuelCheckTest(unittest.TestCase):
     def test_the_clean_run_passes_every_check(self):
         results, checker = self.results(Run())
         self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
-        self.assertEqual(len(results), 51)
+        self.assertEqual(len(results), 52)
         self.assertTrue(results["agreement:client3"][1].startswith("gated (no client stalled)"))
         self.assertEqual(checker.notes["agreement"]["client3"]["span"], (16000, 17000))
 
@@ -222,7 +231,7 @@ class DuelCheckTest(unittest.TestCase):
         results, checker = self.results(Run(anchor=duel.ANCHOR))
         self.assertNotEqual(duel.ANCHOR[0], 0.0)
         self.assertEqual([name for name, (ok, _) in results.items() if not ok], [])
-        self.assertEqual(len(results), 51)
+        self.assertEqual(len(results), 52)
         row = checker.notes["starts"]["client3"]["1"]
         self.assertEqual((row["age"], row["lineage"], row["T_end_minus_T_h"]), (6, 4, 10))
         self.assertEqual((row["disagreed_after_registered"], row["first_landing"]), (1, 1001))
@@ -246,6 +255,55 @@ class DuelCheckTest(unittest.TestCase):
         self.assertEqual(self.failing(run), ["agreement:client1", "agreement:client2", "hits:server"])
         run.combat = False
         self.assertEqual(self.failing(run), [])
+
+    def test_the_late_clients_one_held_projectile_is_counted_on_the_server(self):
+        results, checker = self.results(Run())
+        self.assertIn("count 1 (expected 1)", results["projectile-spawns"][1])
+        self.assertIn(PAD, results["projectile-spawns"][1])
+        self.assertEqual(checker.notes["projectile"]["spawn_ticks"], [17500])
+        clean = [HADOUKEN % (3, 17500, 17545), EXPIRED % (3, 17553, 0)]
+        for projectile in ([], clean + [HADOUKEN_REPEAT % (3, 17546, 17591), EXPIRED % (3, 17599, 1)],
+                           clean + [HADOUKEN_REPEAT % (3, 17546, 17591)], clean[:1],
+                           clean[:1] + [POOL_FULL % (3, 17500)],
+                           [HADOUKEN % (1, 17500, 17545), EXPIRED % (1, 17553, 0)]):
+            run = Run()
+            run.projectile = projectile
+            self.assertEqual(self.failing(run), ["projectile-spawns"], projectile)
+        run = Run()
+        run.projectile = clean + [HADOUKEN % (1, 17600, 17645), EXPIRED % (1, 17653, 1)]
+        self.assertEqual(self.failing(run), [])
+        run = Run()
+        run.projectile = []
+        self.assertIn("count 0 (expected 1)", self.results(run)[0]["projectile-spawns"][1])
+        run.extra["client3"] = [PAD, HADOUKEN % (3, 17500, 17545), EXPIRED % (3, 17553, 0)]
+        self.assertEqual(self.failing(run), ["projectile-spawns"])
+        run.combat = False
+        self.assertNotIn("projectile-spawns", self.results(run)[0])
+
+    def test_an_end_with_no_request_of_its_own_fails_the_projectile_check(self):
+        run = Run()
+        run.projectile = [HADOUKEN % (3, 17500, 17545), EXPIRED % (3, 17553, 0), EXPIRED % (3, 17599, 1)]
+        self.assertEqual(self.failing(run), ["projectile-spawns"])
+        self.assertIn("count 1 (expected 1)", self.results(run)[0]["projectile-spawns"][1])
+
+    def test_the_late_client_holds_the_attack_with_its_stick_back_from_a_pad_only_in_combat(self):
+        plan = duel.Plan()
+        press = plan.join_tick + duel.PROJECTILE_AFTER_JOIN_TICKS
+        release = press + duel.PROJECTILE_HOLD_TICKS
+        lines = plan.script_text(duel.LATE_CLIENT).splitlines()
+        pad = plan.join_tick + duel.PROJECTILE_PAD_AFTER_JOIN_TICKS
+        self.assertEqual(lines[1:], ["0 idle", "%d pad 0 connect" % pad, "%d pad 0 stick right 0 1" % press,
+                                     "%d pad 0 stick left 0 -1" % press,
+                                     "%d pad 0 button RightTrigger2 down" % press,
+                                     "%d pad 0 button RightTrigger2 up" % release, "%d pad 0 stick left 0 0" % release,
+                                     "%d pad 0 stick right 0 0" % release, "%d quit" % plan.quit_tick])
+        self.assertLess(release, plan.quit_tick)
+        self.assertEqual([plan.role_args(role) for role in duel.ROLES], [[], [], [], ["--devices"]])
+        plain = duel.Plan(combat=False)
+        self.assertEqual(plain.script_text(duel.LATE_CLIENT),
+                         "# client 3 joins at tick %d, after the duelists' walk, and stands\n0 idle\n%d quit\n" % (
+                             plain.join_tick, plain.quit_tick))
+        self.assertEqual([plain.role_args(role) for role in duel.ROLES], [[], [], [], []])
 
     def test_the_late_client_joins_between_250_and_600_metres(self):
         self.assertEqual(self.failing(Run(metres=240.0)), ["late-join-distance"])

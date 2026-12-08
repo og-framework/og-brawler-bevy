@@ -264,7 +264,7 @@ Prohibitions for `include/og_brawler.h`, `cpp/capi/OgbCapi.cpp`, `cpp/capi/OgbWo
 
 <!-- lint-external-ref: initializeWithManager -- a member of og-brawler-unreal's UOGBrawlerSimulatableComponent, outside this tree -->
 
-- **Site:** `cpp/capi/OgbCapi.cpp`, `vizStatesFor`, before `registerTargetVolume`.
+- **Site:** `cpp/capi/OgbCapi.cpp`, `vizStatesFor`, before the call of og-brawler's `registerVizVolumes`.
 - **Prohibition:** do not register a brawler's target-visualization volume again while its states exist: no rebuild of
   the states each frame, no clear of `vizStates` outside the roster sweep in `visualizeBrawlers`.
 - **Consequence:** `SessionRuntime::registerVizVolume` has no unregister, so each registration is a query volume the

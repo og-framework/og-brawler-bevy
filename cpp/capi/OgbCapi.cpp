@@ -1494,37 +1494,29 @@ void stageControls(ogb_peer& peer)
 	}
 }
 
-std::optional<QueryVolumeId> registerTargetVolume(ogb_peer& peer, uint32_t simId)
-{
-	auto& runtime = peer.host->runtime();
-	using Runtime = std::remove_reference_t<decltype(runtime)>;
-	const ogsimhoststd::EntityPolicy::Handle handle{};
-	const uint64_t key = ogsimhoststd::EntityPolicy::bodyKeyOf(ogsimhoststd::EntityPolicy::entityKeyOf(handle, simId));
-	const std::optional<uint32_t> slot = runtime.physicsSlotFor(key, toStorageKey(static_cast<SimCharacterId>(simId)));
-	if (!slot.has_value())
-		return std::nullopt;
-	const QueryVolumeDescriptor descriptor{ SphereGeometry{ peer.prototypeData.m_attackCircle.getOuterRadius() * 2.f },
-		collisionCategory::bodyAndGuard, glm::mat4(1.f), collisionCategory::queryRouting };
-	return runtime.registerVizVolume(descriptor,
-		typename Runtime::BodyRequest{ key, ogsimhoststd::EntityPolicy::debugNameOf(handle, simId), false, slot, &runtime.editStaticData() },
-		[](uint32_t) {});
-}
-
 brawlerPresentation::BrawlerVizStates* vizStatesFor(ogb_peer& peer, uint32_t simId)
 {
 	if (const auto found = peer.vizStates.find(simId); found != peer.vizStates.end())
 		return &found->second;
+	auto& runtime = peer.host->runtime();
+	using Runtime = std::remove_reference_t<decltype(runtime)>;
+	const auto registrar = [&runtime, simId](const QueryVolumeDescriptor& descriptor) -> std::optional<QueryVolumeId>
+	{
+		const ogsimhoststd::EntityPolicy::Handle handle{};
+		const uint64_t key = ogsimhoststd::EntityPolicy::bodyKeyOf(ogsimhoststd::EntityPolicy::entityKeyOf(handle, simId));
+		const std::optional<uint32_t> slot = runtime.physicsSlotFor(key, toStorageKey(static_cast<SimCharacterId>(simId)));
+		if (!slot.has_value())
+			return std::nullopt;
+		return runtime.registerVizVolume(descriptor,
+			typename Runtime::BodyRequest{ key, ogsimhoststd::EntityPolicy::debugNameOf(handle, simId), false, slot, &runtime.editStaticData() },
+			[](uint32_t) {});
+	};
+	brawlerPresentation::BrawlerVizStates states;
 	// ⛔G-21  docs/OgbCapi-guards.md
-	const std::optional<QueryVolumeId> volume = registerTargetVolume(peer, simId);
-	if (!volume.has_value())
+	if (!brawlerPresentation::registerVizVolumes(states, peer.prototypeData, registrar))
 		return nullptr;
 	++peer.vizVolumes;
-	const std::vector<QueryVolumeId> volumes{ *volume };
-	brawlerPresentation::BrawlerVizStates& states = peer.vizStates[simId];
-	states.target.emplace(volumes);
-	states.aim.emplace();
-	states.blockPrediction.emplace(volumes);
-	return &states;
+	return &peer.vizStates.emplace(simId, std::move(states)).first->second;
 }
 
 void visualizeBrawlers(ogb_peer& peer, float frameSeconds)

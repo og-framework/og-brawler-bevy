@@ -361,7 +361,8 @@ scenario with more than one client on streamed terrain, and the first with comba
 - **Peers:** `server`, the duelists `client1` and `client2`, and the late `client3`. Every peer gets `--terrain-seed 7
   --spawn-centre <A.x + 55>,<A.z + 58> --spawn-clearance 3.06 --anchor 29952,0,29952 --grid-k 16` (`duel.peer_args`).
   So the duelists spawn at ring slots 0 and 1, (58, 58) and (57.12, 60.12) in the sim frame (2.29 m apart), and the
-  late client at slot 2, (55, 61). Each drops 2 m to its rest height, as in §8.
+  late client at slot 2, (55, 61). Each drops 2 m to its rest height, as in §8. In a combat run `client3` also gets
+  `--devices`, for its held projectile (below).
 - **The anchor.** The Backlog names (30 000, 0, 30 000). It is not on the 64 m chunk grid (30 000 / 64 = 468.75), and
   `WorldManifest::validate` refuses it: the stand-in exits 4 with `OGB_BAD_ANCHOR` (16) in `[Standin.Exit]` (task 20's
   notes). The scenario uses task 13's test anchor (29 952, 0, 29 952) instead, 468 chunks out, where terrain_walk
@@ -391,11 +392,25 @@ scenario with more than one client on streamed terrain, and the first with comba
   | 780 | walks +x | walks +x | 265 s at 1 m/s (15 900 ticks; `--walk-seconds`) |
   | 16 680 | stands | stands | |
   | 16 740 | | | `run.py` starts `client3` |
+  | 16 860 | | | `client3` connects its synthetic pad 0 |
+  | 17 340 | | | `client3` holds the right attack with the left stick back and the right stick forward, for 10 ticks: the server's `Idle -> Attacking (Hadouken, projectile spawn requested)` for client 3's sim id, then its `[Projectile.lifetime]` |
   | 18 540 | quits | quits | `client3` quits too; the server quits at 18 660 |
 
   `attack` and `guard` are the stand-in's script commands (`Standin-rationale.md` §2). The aim is the unit direction
   between the two ring slots, (−0.3827, 0.9239) from slot 0 to slot 1. Standing still, either button starts og-brawler's
   forward swing (sequence 4; `dAttackDirection::classify` in `DAttackDirectionClassifier.h`).
+- **The held projectile** (og-brawler-feature-separation task A21). og-brawler starts it when the right attack is held
+  with the move direction at the back step of the aim (`wantsHeldProjectile`). The script's `attack right` is neutral
+  movement (`Standin-rationale.md` §2), so a script cannot hold the stick back while it attacks; a pad can. The late
+  client is the one that throws: under `--devices`, local player 0 follows its devices only (`Standin-rationale.md`
+  §10), and `client3` only stands, so it loses no scripted input. Its script connects pad 0 120 ticks after its start
+  and, 600 ticks after its start, sets the right stick up, the left stick down and `RightTrigger2` (the right attack)
+  down; 10 ticks later it releases all three. On both sticks, up is the camera's forward and down its back
+  (`OgbControls-rationale.md` §2, and its §5 table), so the move is the aim's back step whatever the camera. 10 ticks is
+  shorter than the Hadouken's commitment, so the hold throws one projectile, not a repeat. The brawler stands 250 m or
+  more from the duelists, so the projectile reaches no one. **A real gamepad on the host** takes number 0 (§10 there),
+  so the synthetic pad drives index 1, which is not live, and no projectile is thrown; `projectile-spawns` then fails
+  with count 0 and lists client 3's `[Standin.Pad]` lines.
 - **Why 265 m.** The late client must see duelists at least 250 m from every spawn point: the evict radius of 182.66 m
   plus `R_t` of 64 m (task 76's design, F9), so its starts are off every spawn target's disc. It must also see them at
   most 600 m from the nearest. The duelists are 263.8–264.8 m from the nearest spawn point when client 3 joins. 265 m also
@@ -405,13 +420,14 @@ scenario with more than one client on streamed terrain, and the first with comba
   carry a brawler off the terrain or below the plane, so the scenario has no ringout. `baseline.json` records each
   peer's `[Ringout.death]` count (`notes.ringout_deaths`, 0 in every run).
 - **`--grid-k none`** passes no `--grid-k` (the stand-in's default, 8), for a build without the flag. **`--no-combat`**
-  drops the `attack` and `guard` lines, for a build whose script parser lacks them. Both exist for REF (below).
+  drops the `attack` and `guard` lines, and the late client's pad lines and its `--devices`, for a build whose script
+  parser lacks them. Both exist for REF (below).
 - **`--late-provider-delay <S>`** gives client 3 alone `--provider-delay S` (§8, `Standin-rationale.md` §5), so its
   start must wait for its ground: the start gate's control (the seen-failing cases, below).
 - **`run.json`** adds `terrain_seed`, `anchor`, `grid_k`, `walk_seconds`, `combat`, `join_tick`, `server_address`,
   `bind` and `late_provider_delay`. The other scenarios refuse the duel's options (exit 2).
 
-**The checks** (`duel_check.py`; 51 in all, 45 for a `--no-combat` run; task 11's checks run per client against the
+**The checks** (`duel_check.py`; 52 in all, 45 for a `--no-combat` run; task 11's checks run per client against the
 server):
 
 | Check | Passes when |
@@ -430,6 +446,7 @@ server):
 | `condition-c:<client>` (3) | every `[Terrain.Registered]` start has `T_end − authorityTick ≤ budget` (below) |
 | `late-near-starts:<client>` (3) | no `[Terrain.Late]` onset's chunk is within G of a `[Terrain.Start]` position of that client: the horizontal distance to the chunk's square, in the world frame. `[Terrain.Start]` logs x and z in the sim frame (metres from the anchor) and `[Terrain.Late]` a world chunk coordinate, so the check adds `run.json`'s anchor (`duel.ANCHOR` without one) to the start. `notes.starts` keeps the logged sim frame (`notes.starts_frame`) |
 | `no-waits:<client>` (3) | no `[Warning][SimHost.ClientStart] … waits to start` line |
+| `projectile-spawns` | the server logged exactly one projectile spawn request for client 3's sim id (`[Machine.transition] id=<X> tick=<t> Idle -> Attacking (Hadouken, projectile spawn requested)`, or `Attacking -> Attacking (Hadouken repeat, …)`), and as many ends of that brawler's projectiles (`[Projectile.lifetime]`, `.hit`, `.block` or `.cancel` with a slot), so the request became a projectile. The expected count, 1, is the checker's own constant, not read from the plan, so a run without the step fails with count 0. The evidence lists the spawn and end ticks, any `[Projectile.poolFull]` drop and client 3's `[Standin.Pad]` lines. Skipped for a `--no-combat` run |
 
 **The per-start report** (task 76's design §8.2; `duel_check.start_report`; printed, and kept in `baseline.json` under
 `notes.starts`), per client and sim id:
@@ -501,7 +518,7 @@ for each start. CAND had 1 for every start.
   - **Gate 21's `g21_duel_far_1`** prints its 8 capture stalls per duelist with their windows. It FAILS `horizon` only
     on one stall-free lead-7 window per duelist (prediction ticks 6575 and 6673): a one-tick excursion after a server
     hiccup, which gate 21's review recorded as the exception. The check is right to fail it.
-- **The checker:** `test_duel_check.py` passes a synthetic clean run (51 of 51) at the anchor 0 and at `duel.ANCHOR`,
+- **The checker:** `test_duel_check.py` passes a synthetic clean run (52 of 52) at the anchor 0 and at `duel.ANCHOR`,
   and poisons one clause per check. At `duel.ANCHOR`, a `[Terrain.Late]` at a start's chunk fails `late` and
   `late-near-starts`, and one two chunks further fails only `late`. Each of 13 mutants of `duel_check.py`, each turning
   one check into an always-pass or dropping one clause, makes the self-test fail. One of them drops the anchor term
@@ -513,6 +530,19 @@ for each start. CAND had 1 for every start.
       start, thresholds of 1 s and of 100 ms, and stalls assigned to the window before;
     - for `agreement`: always passing, always gated, either side ignored, no stepped span, a `Stall` line starting a
       pass, `[Resim.Pre]` starting none, and earlier passes kept.
+  - **og-brawler-feature-separation task A21** adds the held projectile's cases. `projectile-spawns` alone fails with no
+    request, with a second request (a repeat, ended or not), with a request and no end, with a second end and no second
+    request, with a request dropped by a full pool, with the request on another brawler's id, and with the request on
+    client 3's own log only. Another brawler's own projectile beside client 3's passes, and a `--no-combat` run has no
+    such check. A further case pins client 3's script lines and that only client 3 gets `--devices`, and only in combat.
+    Each of 7 mutants of the check fails the self-test: always passing, the ends clause dropped, more ends than requests
+    allowed, any sim id counted, at least one instead of exactly one, client 3's log read instead of the server's, and
+    the repeat not counted.
+- **The held projectile, real runs** (og-brawler-feature-separation task A21, 2026-12-08, built against og-brawler-unreal's
+  working tree with `OGB_SOURCE_ROOT`, no game running): a full duel passes 52 of 52, and `events_check.py` passes. The
+  server logs client 3's spawn request at sim tick 17 490 and its `[Projectile.lifetime]` end at 17 543, and client 3
+  logs `[Standin.Pad] connected … name=standin pad 0`. The same duel from a copy of `tools/scenario` whose
+  `duel.py` has the step deleted (no pad lines, no `--devices`) fails only `projectile-spawns`, with count 0 (51 of 52).
 
 ## 10. Gameplay events: `events_check.py`, `--kill-plane` and the `host_match` scenario (task 29)
 

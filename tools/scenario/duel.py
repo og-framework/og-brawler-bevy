@@ -30,6 +30,9 @@ WALK_SECONDS = 265.0
 JOIN_AFTER_WALK_TICKS = 60
 LATE_CLIENT_TICKS = 1800
 SERVER_AFTER_TICKS = 120
+PROJECTILE_PAD_AFTER_JOIN_TICKS = 120
+PROJECTILE_AFTER_JOIN_TICKS = 600
+PROJECTILE_HOLD_TICKS = 10
 
 
 def seconds_of(tick):
@@ -78,12 +81,30 @@ class Plan:
             ("client1", 660, "attack left", AIM_1_TO_2), ("client1", 660 + hold, "idle", None),
         )
 
+    def projectile_steps(self):
+        if not self.combat:
+            return ()
+        pad = self.join_tick + PROJECTILE_PAD_AFTER_JOIN_TICKS
+        press = self.join_tick + PROJECTILE_AFTER_JOIN_TICKS
+        release = press + PROJECTILE_HOLD_TICKS
+        return (
+            (pad, "pad 0 connect"),
+            (press, "pad 0 stick right 0 1"), (press, "pad 0 stick left 0 -1"),
+            (press, "pad 0 button RightTrigger2 down"),
+            (release, "pad 0 button RightTrigger2 up"), (release, "pad 0 stick left 0 0"),
+            (release, "pad 0 stick right 0 0"),
+        )
+
+    def role_args(self, role):
+        return ["--devices"] if role == LATE_CLIENT and self.projectile_steps() else []
+
     def script_text(self, role):
         if role == "server":
             return "# the authority sends no input; it quits after the clients\n%d quit\n" % self.server_quit_tick
         if role == LATE_CLIENT:
-            return "# client 3 joins at tick %d, after the duelists' walk, and stands\n0 idle\n%d quit\n" % (
-                self.join_tick, self.quit_tick)
+            steps = "".join("%d %s\n" % step for step in self.projectile_steps())
+            return "# client 3 joins at tick %d, after the duelists' walk, and stands%s\n0 idle\n%s%d quit\n" % (
+                self.join_tick, "; it throws one held projectile from its pad" if steps else "", steps, self.quit_tick)
         lines = ["# %s: stand %d ticks, %s, walk +x %d ticks from tick %d, stand" % (
             role, SETTLE_TICKS, "duel" if self.combat else "no duel (--no-combat)", self.walk_ticks, WALK_START_TICK),
             "0 idle"]

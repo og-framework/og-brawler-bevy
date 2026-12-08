@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "../../../extern/og-brawler-tests/Source/OGBrawlerTests/GoldenTrace/GoldenTraceScene.h"
+#include "GoldenTrace/GoldenTraceScene.h"
 #include "../OgbWorldStream.h"
 #include "OGSimulation/CorrectionCache.h"
 #include "OGSimulation/StaticStreamPolicy.h"

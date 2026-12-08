@@ -78,6 +78,7 @@ if(OGB_BUILD_TESTS)
     set_source_files_properties("${OGB_DRIFT_RIG_SOURCE}" PROPERTIES COMPILE_DEFINITIONS WITH_LOW_LEVEL_TESTS=1)
     add_executable(ogb_capi_tests tests/OgbCapiTest.cpp ${OGB_CAPI_TEST_SOURCES} "${OGB_DRIFT_RIG_SOURCE}")
     set_target_properties(ogb_capi_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_include_directories(ogb_capi_tests PRIVATE "${OGB_DIR_og_brawler_tests}/Source/OGBrawlerTests")
     target_link_libraries(ogb_capi_tests PRIVATE og_brawler_capi ogb_catch2)
     add_test(NAME ogb_capi_tests COMMAND ogb_capi_tests "[ogb]")
     add_test(NAME ogb_drift_rig_matches_ubt COMMAND "${CMAKE_COMMAND}" -E env

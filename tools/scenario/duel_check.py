@@ -16,6 +16,10 @@ TARGET = re.compile(r"\[Terrain\.Target\] index=(\d+) x=(-?[\d.]+) y=(-?[\d.]+) 
 HIT = re.compile(r"\[Machine\.transition\] id=(\d+) tick=(\d+) (\w+) -> HitFlinch \(inbound hit")
 BLOCKED = re.compile(r"\[Machine\.transition\] id=(\d+) tick=(\d+) Attacking -> GuardFlinch \(guard blocked\)")
 ATTACK = re.compile(r"\[Machine\.transition\] id=(\d+) tick=(\d+) Idle -> Attacking")
+PROJECTILE_SPAWN = re.compile(r"\[Machine\.transition\] id=(\d+) tick=(\d+) (?:Idle|Attacking) -> Attacking "
+                              r"\(Hadouken(?: repeat)?, projectile spawn requested\)")
+PROJECTILE_END = re.compile(r"\[Projectile\.(lifetime|hit|block|cancel)\] id=(\d+) tick=(\d+) slot (\d+)")
+POOL_FULL = re.compile(r"\[Projectile\.poolFull\] id=(\d+) tick=(\d+)")
 RINGOUT = re.compile(r"\[Ringout\.death\]")
 START = re.compile(r"\[Terrain\.Start\] simId=(\d+) authorityTick=(\d+) predictionTick=(\d+) ageAtGate=(\d+) budget=(\d+) "
                    r"x=(-?[\d.]+) y=(-?[\d.]+) z=(-?[\d.]+) waitedFrames=(\d+) waitedSeconds=(-?[\d.]+)")
@@ -38,6 +42,7 @@ DEFAULT_GRID_K = 8
 MIN_WALK_EDGES = 3
 TASK12_RESIMS_PER_MINUTE = 0.44
 TASK12_CORRECTIONS_PER_MINUTE = 3572.0
+PROJECTILE_SPAWNS = 1
 
 
 def chunk_distance(x, z, cx, cz, chunk_metres):
@@ -271,6 +276,20 @@ class DuelChecker:
                 "attack_starts": {str(k): sorted(v) for k, v in attacks.items()}}
         self.notes["ringout_deaths"] = {role: sum(1 for _ in self.logs[role].matching(RINGOUT)) for role in duel.ROLES}
 
+    def projectile_check(self, own):
+        thrower = own[duel.LATE_CLIENT]
+        server = self.logs["server"]
+        spawns = [int(m.group(2)) for _, m in server.matching(PROJECTILE_SPAWN) if int(m.group(1)) == thrower]
+        ends = [(m.group(1), int(m.group(3))) for _, m in server.matching(PROJECTILE_END) if int(m.group(2)) == thrower]
+        dropped = [int(m.group(2)) for _, m in server.matching(POOL_FULL) if int(m.group(1)) == thrower]
+        pads = [line.text for line in self.logs[duel.LATE_CLIENT].lines if "[Standin.Pad]" in line.text]
+        ok = thrower != 0 and len(spawns) == PROJECTILE_SPAWNS and len(ends) == len(spawns)
+        self.check("projectile-spawns", ok, "the server's projectile spawns for %s (sim id %d) at ticks %s, count %d "
+                   "(expected %d); their ends %s; pool-full drops %s; %s's pads %s" % (
+                       duel.LATE_CLIENT, thrower, spawns, len(spawns), PROJECTILE_SPAWNS, ends, dropped,
+                       duel.LATE_CLIENT, pads))
+        self.notes["projectile"] = {"sim_id": thrower, "spawn_ticks": spawns, "ends": ends, "pool_full": dropped}
+
     def terrain_checks(self, own):
         guards = {}
         for role in duel.ROLES:
@@ -451,6 +470,7 @@ class DuelChecker:
         if self.run.get("combat", True):
             self.hit_checks(own)
             self.agreement_checks()
+            self.projectile_check(own)
         self.terrain_checks(own)
         self.late_join_check(own)
         self.start_checks()
